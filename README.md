@@ -5,6 +5,26 @@ My Fedora 44 + SwayFX setup. It has two themes, and one command changes everythi
 - **persona**: Persona 3 Reload. Moving train wallpaper with a music player, tarot card theme picker, calendar.
 - **minecraft**: the bar is the in-game HUD, the app menu is the creative inventory, the power menu is the Game Menu.
 
+## Screenshots
+
+### Persona
+
+![Persona desktop](screenshots/persona-desktop.jpg)
+
+| | |
+| --- | --- |
+| ![Terminal](screenshots/persona-terminal.jpg) | ![App menu](screenshots/persona-menu.jpg) |
+| ![Theme picker](screenshots/persona-themes.jpg) | ![System menu](screenshots/persona-power.jpg) |
+
+### Minecraft
+
+![Minecraft desktop](screenshots/minecraft-desktop.jpg)
+
+| | |
+| --- | --- |
+| ![Terminal](screenshots/minecraft-terminal.jpg) | ![App menu](screenshots/minecraft-menu.jpg) |
+| ![Theme picker](screenshots/minecraft-themes.jpg) | ![Game Menu](screenshots/minecraft-power.jpg) |
+
 ## Keys
 
 | Key | What it does |
