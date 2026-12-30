@@ -1,0 +1,402 @@
+#!/usr/bin/python3
+"""Desktop theme switcher.
+
+theme                      pick a theme
+theme list                 list themes (* = current)
+theme set NAME             switch to a theme
+theme add NAME IMAGE [sharp|minecraft|persona]   make a theme from a wallpaper
+theme edit NAME            open a theme's colors in VS Code
+theme remove NAME          move a theme to the trash
+"""
+import colorsys, os, re, shutil, subprocess, sys, time
+from pathlib import Path
+
+HOME = Path.home()
+CFG = Path(os.environ.get("THEME_CONFIG_DIR", HOME / ".config"))
+LIVE = "THEME_CONFIG_DIR" not in os.environ   # tests render elsewhere, without reloads
+THEMES = HOME / ".config/themes"
+STATE = CFG / "themes/_state" if LIVE else CFG / "_state"
+IMAGES = {".png", ".jpg", ".jpeg", ".webp"}
+COLORS = ["background", "background_alt", "foreground", "primary", "on_primary",
+          "secondary", "muted", "outline", "error"] + [f"color{i}" for i in range(16)]
+
+WAYBAR = """@define-color background @@background@@;
+@define-color on_background @@foreground@@;
+@define-color surface @@background@@;
+@define-color on_surface @@foreground@@;
+@define-color primary @@primary@@;
+@define-color on_primary @@on_primary@@;
+@define-color outline @@outline@@;
+@define-color error @@error@@;
+"""
+ROFI = """* {
+    background:     @@background@@;
+    background-alt: @@background_alt@@;
+    foreground:     @@foreground@@;
+    selected:       @@primary@@;
+    active:         @@secondary@@;
+    urgent:         @@error@@;
+}
+"""
+SWAY = """# written by the theme command
+# format: client.<state> <border> <background> <text> <indicator> <childborder>
+client.focused          @@primary@@ @@primary@@ @@on_primary@@ @@primary@@ @@primary@@
+client.focused_inactive @@muted@@ @@muted@@ @@foreground@@ @@muted@@ @@muted@@
+client.unfocused        @@background@@ @@background@@ @@outline@@ @@background@@ @@background@@
+client.urgent           @@error@@ @@error@@ @@on_primary@@ @@error@@ @@error@@
+"""
+KITTY = """# written by the theme command
+foreground @@foreground@@
+background @@background@@
+cursor @@primary@@
+selection_background @@primary@@
+selection_foreground @@on_primary@@
+url_color @@primary@@
+""" + "".join(f"color{i} @@color{i}@@\n" for i in range(16))
+LOCK = """image=@@lock_image@@
+font=@@lock_font@@
+font-size=20
+indicator-radius=90
+indicator-thickness=8
+line-color=00000000
+separator-color=00000000
+inside-color=@@background@@cc
+inside-ver-color=@@background@@cc
+inside-wrong-color=@@background@@cc
+inside-clear-color=@@background@@cc
+ring-color=@@muted@@
+ring-ver-color=@@secondary@@
+ring-wrong-color=@@error@@
+ring-clear-color=@@secondary@@
+key-hl-color=@@primary@@
+bs-hl-color=@@error@@
+text-color=@@foreground@@
+text-ver-color=@@foreground@@
+text-wrong-color=@@error@@
+text-clear-color=@@foreground@@
+"""
+
+FASTFETCH = r"""{
+  "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json",
+  "logo": { "type": "kitty-direct", "source": "@@logo@@", "width": @@logo_width@@, "height": @@logo_height@@,
+            "padding": { "top": 1, "left": 2, "right": 3 } },
+  "display": { "separator": " ", "percent": { "type": ["num", "bar", "num-color"] }, "color": { "output": "@@foreground@@" },
+               "bar": { "width": 10, "char": { "elapsed": "\u25a0", "total": "\u25a1" }, "border": null,
+                        "color": { "elapsed": "@@primary@@", "total": "@@muted@@" } } },
+  "modules": [
+    { "type": "title", "color": { "user": "@@primary@@", "at": "@@outline@@", "host": "@@secondary@@" } },
+    { "type": "custom", "format": "{#1}{#@@outline@@}\u2500\u2500 {#@@primary@@}@@head0@@ {#@@outline@@}@@rule0@@" },
+    { "type": "os", "key": "  \uf30a  os      ", "keyColor": "@@color4@@", "format": "{name} {version-id}" },
+    { "type": "kernel", "key": "  \uf17c  kernel  ", "keyColor": "@@color4@@", "format": "{release}" },
+    { "type": "packages", "key": "  \uf487  pkgs    ", "keyColor": "@@color4@@" },
+    { "type": "uptime", "key": "  \uf017  uptime  ", "keyColor": "@@color4@@" },
+    { "type": "custom", "format": "{#1}{#@@outline@@}\u2500\u2500 {#@@primary@@}@@head1@@ {#@@outline@@}@@rule1@@" },
+    { "type": "wm", "key": "  \uf2d0  wm      ", "keyColor": "@@color5@@", "format": "{pretty-name} {version}" },
+    { "type": "custom", "key": "  \uf53f  theme   ", "keyColor": "@@color5@@", "format": "@@name@@" },
+    { "type": "icons", "key": "  \uf03e  icons   ", "keyColor": "@@color5@@" },
+    { "type": "shell", "key": "  \uf120  shell   ", "keyColor": "@@color5@@" },
+    { "type": "terminal", "key": "  \uf489  term    ", "keyColor": "@@color5@@" },
+    { "type": "custom", "format": "{#1}{#@@outline@@}\u2500\u2500 {#@@primary@@}@@head2@@ {#@@outline@@}@@rule2@@" },
+    { "type": "host", "key": "  \uf109  laptop  ", "keyColor": "@@color2@@", "format": "{version}" },
+    { "type": "cpu", "key": "  \uf2db  cpu     ", "keyColor": "@@color2@@", "format": "{name}" },
+    { "type": "gpu", "key": "  \uf26c  gpu     ", "keyColor": "@@color2@@", "format": "{name}" },
+    { "type": "display", "key": "  \uf108  screen  ", "keyColor": "@@color2@@", "format": "{width}x{height} @ {refresh-rate} Hz" },
+    { "type": "memory", "key": "  \uefc5  memory  ", "keyColor": "@@color3@@", "format": "{percentage-bar} {used} / {total}" },
+    { "type": "disk", "folders": "/", "key": "  \uf0a0  disk    ", "keyColor": "@@color3@@", "format": "{size-percentage-bar} {size-used} / {size-total}" },
+    { "type": "battery", "key": "  \uf240  battery ", "keyColor": "@@color3@@", "format": "{capacity-bar} {capacity}" },
+    "break",
+    { "type": "colors", "symbol": "circle", "paddingLeft": 2 }
+  ]
+}
+"""
+# The login screen's own folder belongs to root. Only these three files are ours to write.
+LOGIN_DIR = Path("/usr/share/sddm/themes/ghostmikz")
+LOGIN = """[General]
+background=background.jpg
+blurred=blurred.jpg
+base=@@background@@
+text=@@foreground@@
+accent=@@login_accent@@
+accentText=@@login_accent_text@@
+dim=@@secondary@@
+error=@@error@@
+font=@@login_font@@
+"""
+FX = """# written by the theme command
+corner_radius @@corner_radius@@
+default_border @@border_style@@ @@border@@
+layer_effects "rofi" {
+    blur @@rofi_glass@@
+    shadows @@rofi_glass@@
+    corner_radius @@rofi_radius@@
+}
+"""
+
+
+def die(msg):
+    if LIVE and not sys.stderr.isatty():
+        subprocess.run(["notify-send", "Theme", msg])
+    sys.exit(f"theme: {msg}")
+
+
+def names():
+    return sorted(p.parent.name for p in THEMES.glob("*/theme.conf"))
+
+
+def wallpaper(name):
+    for p in sorted((THEMES / name).glob("wallpaper.*")):
+        if p.suffix.lower() in IMAGES:
+            return p
+    die(f"{name} has no wallpaper")
+
+
+def load(name):
+    if name not in names():
+        die(f"no theme called {name!r}. Available: {', '.join(names())}")
+    t = {}
+    for line in (THEMES / name / "theme.conf").read_text().splitlines():
+        if "=" in line and not line.lstrip().startswith("#"):
+            k, v = line.split("=", 1)
+            t[k.strip()] = v.strip()
+    for k in COLORS:
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", t.get(k, "")):
+            die(f"{name}: {k} must be a color like #1a2b3c")
+    if not (THEMES / "_layouts" / t.get("layout", "")).is_dir() or not t.get("layout"):
+        die(f"{name}: layout must be one of the folders in themes/_layouts")
+    return t
+
+
+def render(text, t):
+    return re.sub(r"@@(\w+)@@", lambda m: t[m[1]], text)
+
+
+def current():
+    f = STATE / "current"
+    return f.read_text().strip() if f.exists() else ""
+
+
+def lock_image(name):
+    src, out = wallpaper(name), THEMES / name / "lock.png"
+    if not out.exists() or out.stat().st_mtime < src.stat().st_mtime:
+        subprocess.run(["magick", str(src), "-resize", "1920x1200^", "-gravity", "center",
+                        "-extent", "1920x1200", "-blur", "0x14",
+                        "-brightness-contrast", "-18x0", str(out)], check=True)
+    return str(out)
+
+
+def logo(name):
+    """Square picture for fastfetch. Put your own logo.png in the theme folder to replace it."""
+    out = THEMES / name / "logo.png"
+    if not out.exists():
+        subprocess.run(["magick", f"{wallpaper(name)}[0]", "-resize", "800x800^", "-gravity", "center",
+                        "-extent", "800x800", "-resize", "480x480", str(out)], check=True)
+    return str(out)
+
+
+def login_screen(name, t):
+    files = [LOGIN_DIR / f for f in ("background.jpg", "blurred.jpg", "theme.conf")]
+    if not all(os.access(f, os.W_OK) for f in files):
+        return
+    def jpg(src, *size):
+        return subprocess.run(["magick", f"{src}[0]", *size, "-quality", "93", "jpg:-"],
+                              check=True, capture_output=True).stdout
+    bg = jpg(wallpaper(name), "-resize", "1920x1200^", "-gravity", "center", "-extent", "1920x1200")
+    for f, data in zip(files, (bg, jpg(t["lock_image"]), render(LOGIN, t).encode())):
+        f.write_bytes(data)
+
+
+def curtain(t):
+    """Close a curtain in the new theme's style. Returns a function that opens it again."""
+    try:
+        c = subprocess.Popen([str(HOME / ".local/bin/theme-curtain"), t.get("toast", "mono"), t["background"], t["primary"], t["secondary"]],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        c.stdout.readline()   # "covered", or empty if it could not start
+    except OSError:
+        return lambda: None
+
+    def lift():
+        try:
+            c.stdin.write("go\n"); c.stdin.close(); c.wait(3)
+        except (OSError, subprocess.TimeoutExpired):
+            c.kill()
+    return lift
+
+
+def bar_up():
+    out = subprocess.run(["swaymsg", "-r", "-t", "get_outputs"], capture_output=True, text=True).stdout
+    return '"waybar"' in out or '"persona-bar"' in out or '"minecraft-bar"' in out
+
+
+def set_wallpaper(img):
+    """Put the new picture up before taking the old one down, so the background never goes blank."""
+    old = subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "swaybg"], capture_output=True, text=True).stdout.split()
+    subprocess.Popen(["swaybg", "-i", str(img), "-m", "fill"], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    ini = CFG / "waypaper/config.ini"   # waypaper puts it back at login
+    if ini.exists():
+        ini.write_text(re.sub(r"(?m)^wallpaper = .*$", lambda _: "wallpaper = " + str(img).replace(str(HOME), "~", 1), ini.read_text()))
+
+    def drop():
+        for pid in old:
+            try: os.kill(int(pid), 15)
+            except ProcessLookupError: pass
+    return drop
+
+
+def apply(name):
+    t = load(name)
+    t["lock_image"] = lock_image(name)
+    t["logo"], t["name"] = logo(name), name
+    lay = THEMES / "_layouts" / t["layout"]
+    defaults = dict(layout_dir=str(lay), corner_radius="10", border="2", border_style="pixel", rofi_glass="enable", rofi_radius="0", logo_width="46", logo_height="20", login_font="",
+                    lock_font="JetBrainsMono Nerd Font", login_accent=t["primary"], login_accent_text=t["on_primary"])
+    t = {**defaults, **t}
+    for i, h in enumerate(x.strip() for x in t.get("heads", "system, desktop, hardware").split(",")):
+        t[f"head{i}"], t[f"rule{i}"] = h, "\\u2500" * (34 - len(h))
+    extra = lay / "kitty.conf"   # optional, for layouts with their own terminal font
+    files = {
+        "fastfetch/config.jsonc": FASTFETCH,
+        "waybar/colors.css": WAYBAR, "rofi/colors.rasi": ROFI,
+        "sway/config.d/95-colors.conf": SWAY, "kitty/theme-colors.conf": KITTY + (extra.read_text() if extra.exists() else ""),
+        "sway/config.d/97-theme.conf": FX + ((lay / "sway.conf").read_text() if (lay / "sway.conf").exists() else ""),   # and its own title bars
+        "rofi/config.rasi": (lay / "rofi-config.rasi").read_text(),
+    }
+    if not (lay / "bar").exists():   # a layout with its own bar does not use waybar's files
+        files["waybar/style.css"] = (lay / "waybar-style.css").read_text()
+        files["waybar/config.jsonc"] = (lay / "waybar-config.jsonc").read_text()
+    out = {k: render(v, t) for k, v in files.items()}
+    out["swaylock/config.conf"] = render(LOCK, t).replace("=#", "=")
+    lift = curtain(t) if LIVE else None
+    for rel, text in out.items():
+        dst, last = CFG / rel, STATE / "last" / rel
+        # keep a copy of anything edited by hand since the last switch
+        if dst.exists() and dst.read_text() != text and not (
+                last.exists() and last.read_text() == dst.read_text()):
+            keep = STATE / "hand-edited" / rel
+            keep.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(dst, keep)
+        for p in (dst, last):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text)
+    (STATE / "current").write_text(name + "\n")
+    if not LIVE:
+        return
+    quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    drop_old = set_wallpaper(wallpaper(name))
+    for key, val in (("gtk-theme", t.get("gtk_theme")), ("icon-theme", t.get("icon_theme"))):
+        if val:
+            subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", key, val], **quiet)
+            ini = CFG / "gtk-3.0/settings.ini"
+            if ini.exists():
+                ini.write_text(re.sub(rf"(?m)^gtk-{key.split('-')[0]}-theme-name=.*$" if key != "gtk-theme"
+                                      else r"(?m)^gtk-theme-name=.*$",
+                                      ("gtk-theme-name=" if key == "gtk-theme" else "gtk-icon-theme-name=") + val,
+                                      ini.read_text()))
+    subprocess.run(["swaymsg", "reload"], **quiet)
+    subprocess.run(["swaymsg", f"[tiling] border {t['border_style']} {t['border']}, corner_radius {t['corner_radius']}"], **quiet)
+    subprocess.run(["pkill", "-USR1", "-u", str(os.getuid()), "-x", "kitty"])
+    end = time.monotonic() + 2.5
+    time.sleep(.1)   # let the old bar go before looking for the new one
+    while not bar_up() and time.monotonic() < end: time.sleep(.05)
+    drop_old()
+    time.sleep(.15)
+    lift()
+    login_screen(name, t)
+
+
+def hx(h, l, s):
+    return "#%02x%02x%02x" % tuple(round(c * 255) for c in colorsys.hls_to_rgb(h % 1, l, s))
+
+
+def palette(img):
+    """Pick the wallpaper's strongest color and build a dark palette around it."""
+    raw = subprocess.run(["magick", str(img) + "[0]", "-alpha", "off", "-colorspace", "sRGB", "-resize", "120x120",
+                          "-colors", "12", "-depth", "8", "-format", "%c", "histogram:info:"],
+                         check=True, capture_output=True, text=True).stdout
+    best = (0, 0.6, 0.0)
+    for n, h6 in re.findall(r"(\d+):.*?#([0-9A-Fa-f]{6})", raw):
+        r, g, b = (int(h6[i:i + 2], 16) / 255 for i in (0, 2, 4))
+        h, l, s = colorsys.rgb_to_hls(r, g, b)
+        chroma = max(r, g, b) - min(r, g, b)
+        best = max(best, (int(n) ** 0.5 * chroma ** 1.5, h, s if chroma > 0.08 else 0.0))
+    _, h, s = best
+    lo, hi = min(s, 0.45), min(s, 0.85)
+    p = dict(background=hx(h, .075, lo), background_alt=hx(h, .14, lo), foreground=hx(h, .93, min(s, .4)),
+             primary=hx(h, .68, hi) if hi else "#ffffff", on_primary=hx(h, .06, lo),
+             secondary=hx(h + .08, .76, min(s, .6)), muted=hx(h, .25, lo), outline=hx(h, .52, min(s, .25)),
+             error="#ff6b7d")
+    a = [None, 0.97, .38, .12, .6, .76, .5]
+    p["color0"], p["color8"] = p["background_alt"], p["outline"]
+    p["color7"], p["color15"] = hx(h, .85, min(s, .3)), "#ffffff"
+    for i in range(1, 7):
+        p[f"color{i}"], p[f"color{i + 8}"] = hx(a[i], .68, .65), hx(a[i], .78, .75)
+    return p
+
+
+def add(name, image, layout="sharp"):
+    name = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    src = Path(image).expanduser()
+    if not name:
+        die("give the theme a name with letters or numbers")
+    if (THEMES / name).exists():
+        die(f"{name} already exists")
+    if src.suffix.lower() not in IMAGES or not src.is_file():
+        die(f"{image} is not a png, jpg or webp image")
+    if not (THEMES / "_layouts" / layout).is_dir():
+        die("layout must be one of the folders in themes/_layouts")
+    p = palette(src)
+    d = THEMES / name
+    d.mkdir()
+    shutil.copy2(src, d / ("wallpaper" + src.suffix.lower()))
+    (d / "theme.conf").write_text("# layout: sharp, minecraft or persona\n" + f"layout = {layout}\ngtk_theme = Orchis-Dark\n"
+                                  "icon_theme = Papirus\n" + "".join(f"{k} = {p[k]}\n" for k in COLORS))
+    print(f"added {name}")
+    return name
+
+
+def rofi(prompt, rows):
+    style = "element-icon { size: 64px; } listview { lines: 6; }"
+    if current():
+        own = THEMES / "_layouts" / load(current())["layout"] / (
+            "picker-icons.rasi" if any(i for _, i in rows) else "picker-list.rasi")
+        style = own.read_text() if own.exists() else style
+    data = "".join(f"{n}\0icon\x1f{i}\n" if i else f"{n}\n" for n, i in rows)
+    r = subprocess.run(["rofi", "-dmenu", "-i", "-p", prompt, "-show-icons"] + (["-theme-str", style] if style else []),
+                       input=data, capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def pick():
+    own = THEMES / "_layouts" / load(current())["layout"] / "themes" if current() else None
+    if own and own.exists():   # this theme has its own picker
+        os.execv(own, [str(own)])
+    cur = current()
+    rows = [(n + ("  (current)" if n == cur else ""), str(wallpaper(n))) for n in names()]
+    got = rofi("Theme", rows)
+    if got:
+        apply(got.removesuffix("  (current)"))
+
+
+def main(a):
+    if not a:
+        pick()
+    elif a == ["list"]:
+        for n in names():
+            print(("* " if n == current() else "  ") + n)
+    elif a[0] == "set" and len(a) == 2:
+        apply(a[1])
+    elif a[0] == "add" and len(a) in (3, 4):
+        add(*a[1:])
+    elif a[0] == "edit" and len(a) == 2:
+        load(a[1])
+        subprocess.run(["code", str(THEMES / a[1] / "theme.conf")])
+    elif a[0] == "remove" and len(a) == 2:
+        if a[1] not in names():
+            die(f"no theme called {a[1]!r}")
+        if a[1] == current():
+            die("switch to another theme first")
+        subprocess.run(["gio", "trash", str(THEMES / a[1])], check=True)
+    else:
+        print(__doc__.strip())
+
+
+main(sys.argv[1:])

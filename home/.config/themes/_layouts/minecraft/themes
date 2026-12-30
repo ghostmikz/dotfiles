@@ -1,0 +1,87 @@
+#!/usr/bin/python3
+"""Theme picker: the Select World screen, in front of the title screen's panorama. Type to search."""
+import mmap, sys, time
+from datetime import datetime
+from pathlib import Path
+sys.dont_write_bytecode = True; sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mc import *
+THEMES, THEME = HOME / ".config/themes", HOME / ".local/bin/theme"
+
+
+def panorama():
+    """The unpacked panorama, kept in the cache because decoding it takes a third of a second."""
+    src, raw = IMG / "panorama.jpg", HOME / ".cache/minecraft-panorama.raw"; w, h = GdkPixbuf.Pixbuf.get_file_info(str(src))[1:]
+    if not raw.exists() or raw.stat().st_size != w * h * 4 or raw.stat().st_mtime < src.stat().st_mtime:
+        s = cairo.ImageSurface(cairo.FORMAT_RGB24, w, h); c = cairo.Context(s); Gdk.cairo_set_source_pixbuf(c, GdkPixbuf.Pixbuf.new_from_file(str(src)), 0, 0); c.paint(); s.flush(); raw.write_bytes(s.get_data())
+    with open(raw, "rb") as f: return cairo.ImageSurface.create_for_data(mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_COPY), cairo.FORMAT_RGB24, w, h)
+
+
+def picture(folder):
+    """A square cut from the middle of the wallpaper, like a world's icon. Kept in the cache."""
+    pic = next(iter(sorted(folder.glob("wallpaper.*"))), None); f = HOME / f".cache/minecraft-worlds/{folder.name}.png"
+    if not pic: return cairo.ImageSurface(cairo.FORMAT_RGB24, 128, 128)
+    if not f.exists() or f.stat().st_mtime < pic.stat().st_mtime:
+        s = cairo.ImageSurface(cairo.FORMAT_RGB24, 128, 128); pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(pic), -1, 128, True); c = cairo.Context(s); Gdk.cairo_set_source_pixbuf(c, pb, (128 - pb.get_width()) / 2, 0); c.paint()
+        f.parent.mkdir(parents=True, exist_ok=True); s.write_to_png(str(f))
+    return cairo.ImageSurface.create_from_png(str(f))
+
+
+class Worlds(Screen):
+    OPEN, CLOSE = .3, .18
+
+    def __init__(self):
+        self.now = (THEMES / "_state/current").read_text().strip(); self.query, self.row, self.last = "", 0, (None, 0); self.worlds = []
+        for p in sorted(THEMES.glob("*/theme.conf")):
+            self.worlds.append((p.parent.name, picture(p.parent), datetime.fromtimestamp(p.stat().st_mtime)))
+        self.sel = next((i for i, w in enumerate(self.worlds) if w[0] == self.now), 0)
+        self.pan = panorama()
+        super().__init__("minecraft-worlds")
+
+    def moving(self): return True
+    def list(self): return [w for w in self.worlds if self.query.lower() in w[0]]
+    def play(self):
+        w = self.list()
+        if w: n = w[self.sel][0]; self.close(lambda: run(THEME, "set", n))
+    def do(self, b):
+        if b == "play": self.play()
+        elif b == "edit" and self.list(): n = self.list()[self.sel][0]; self.close(lambda: run(THEME, "edit", n))
+        elif b == "cancel": self.close()
+    def key(self, name, char, mods):
+        n = len(self.list())
+        if name == "Escape": self.close()
+        elif name in ("Up", "Down") and n: self.sel = max(0, min(n - 1, self.sel + (1 if name == "Down" else -1))); self.row = min(max(self.row, self.sel - 3), self.sel)
+        elif name in ("Return", "KP_Enter"): self.play()
+        elif name == "BackSpace": self.query, self.sel, self.row = self.query[:-1], 0, 0
+        elif char.isprintable() and char.strip(): self.query += char; self.sel = self.row = 0
+    def scroll(self, d): self.row = max(0, min(len(self.list()) - 4, self.row + d))
+    def click(self, what, b):
+        if not what: return
+        if what[0] == "world":
+            again = self.last[0] == what[1] and time.monotonic() - self.last[1] < .4; self.sel, self.last = what[1], (what[1], time.monotonic())
+            if again or what[2]: self.play()   # double click, or the arrow on the picture
+        elif what[0] == "button": self.do(what[1])
+
+    def paint(self, c, W, H):
+        k, pw = self.K, self.pan.get_width() - 1920; c.push_group(); s = max(1, H / 1200)
+        c.save(); c.scale(s, s); c.set_source_surface(self.pan, -int((time.monotonic() - self.born) * 24 % pw), 0); c.get_source().set_filter(cairo.FILTER_NEAREST if s == 1 else cairo.FILTER_BILINEAR); c.paint(); c.restore()
+        top, bottom = 48 * k, H - 60 * k; text(c, "Select World", W / 2, 8 * k, k, align=.5)
+        nine(c, "text_field", W / 2 - 100 * k, 22 * k, 200, 20, k, 1); text(c, self.query + "_" if self.query else "Search for worlds...", W / 2 - 96 * k, 28 * k, k, WHITE if self.query else GRAY)
+        c.rectangle(0, top, W, bottom - top); c.set_source_rgba(0, 0, 0, .5); c.fill()
+        for n, y in (("header_separator", top - 2 * k), ("footer_separator", bottom)):
+            c.save(); c.translate(0, round(y)); c.scale(k, k); c.set_source_surface(tex(n), 0, 0); c.get_source().set_extend(cairo.EXTEND_REPEAT); c.get_source().set_filter(cairo.FILTER_NEAREST); c.rectangle(0, 0, W / k, 2); c.fill(); c.restore()
+        ws = self.list(); fit = int((bottom - top) / (36 * k)); x = round(W / 2 - 135 * k)
+        for j, (name, pic, when) in enumerate(ws[self.row:self.row + fit]):
+            i = j + self.row; y = round(top + (4 + 36 * j) * k); hot = self.hot and self.hot[0] == "world" and self.hot[1] == i
+            if i == self.sel:
+                c.rectangle(x - 2 * k, y - 2 * k, 274 * k, 36 * k); c.set_source_rgb(1, 1, 1); c.fill(); c.rectangle(x - k, y - k, 272 * k, 34 * k); c.set_source_rgb(0, 0, 0); c.fill()
+            c.set_source_surface(pic, x, y); c.paint(); self.spot(x, y - 2 * k, 270 * k, 36 * k, ("world", i, False)); self.spot(x, y, 32 * k, 32 * k, ("world", i, True))
+            if hot: c.rectangle(x, y, 32 * k, 32 * k); c.set_source_rgba(.56, .56, .56, .5); c.fill(); blit(c, tex("join_highlighted" if self.hot[2] else "join"), x, y, k)
+            text(c, name, x + 35 * k, y + k, k); text(c, f"{name} ({when:%-m/%-d/%y %-I:%M %p})", x + 35 * k, y + 12 * k, k, GRAY)
+            text(c, "Playing now" if name == self.now else "Click the picture to play", x + 35 * k, y + 21 * k, k, GOLD if name == self.now else GRAY)
+        if not ws: text(c, "No worlds found", W / 2, top + 20 * k, k, GRAY, align=.5)
+        for lab, b, x, y, w in (("Play Selected World", "play", -154, 52, 308), ("Edit", "edit", -154, 28, 150), ("Cancel", "cancel", 4, 28, 150)):
+            on = bool(ws) or b == "cancel"; button(c, lab, W / 2 + x * k, H - y * k, w, k, self.hot == ("button", b), on); self.spot(W / 2 + x * k, H - y * k, w * k, 20 * k, ("button", b))
+        c.pop_group_to_source(); c.paint_with_alpha(self.p)
+
+
+only("minecraft-worlds", Worlds)

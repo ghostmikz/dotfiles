@@ -1,0 +1,10 @@
+[SddmGreeterTheme]
+Name=ghostmikz
+Description=Mono glass login screen
+Type=sddm-theme
+Version=1.0
+MainScript=Main.qml
+ConfigFile=theme.conf
+Theme-Id=ghostmikz
+Theme-API=2.0
+QtVersion=6

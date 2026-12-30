@@ -1,0 +1,19 @@
+[Icon Theme]
+Name=CraftPixel
+Comment=Pixel app icons
+Inherits=Papirus-Dark,hicolor
+Directories=64x64/apps,64x64/places
+
+[64x64/apps]
+Size=64
+Type=Scalable
+MinSize=16
+MaxSize=256
+Context=Applications
+
+[64x64/places]
+Size=64
+Type=Scalable
+MinSize=16
+MaxSize=256
+Context=Places

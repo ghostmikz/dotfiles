@@ -1,0 +1,91 @@
+#!/usr/bin/python3
+"""Covers the screens while the theme command changes things underneath.
+
+theme-curtain STYLE BACKGROUND PRIMARY SECONDARY
+Closes, prints "covered", waits for a line on stdin (or 5 seconds), then opens.
+"""
+import math, random, sys, time
+from pathlib import Path
+import cairo, gi
+for n, v in (("Gtk", "3.0"), ("Gdk", "3.0"), ("GtkLayerShell", "0.1"), ("Pango", "1.0"), ("PangoCairo", "1.0")): gi.require_version(n, v)
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, GtkLayerShell as L, Pango, PangoCairo
+style, *cols = sys.argv[1:]
+rgb = [tuple(int(c[i:i + 2], 16) / 255 for i in (1, 3, 5)) for c in cols]
+CLOSE, OPEN, HOLD = .38, .5, 5
+CRAFT = Path.home() / ".config/themes/_layouts/minecraft/img"
+smooth = lambda p: p * p * (3 - 2 * p)
+inout = lambda p: 4 * p ** 3 if p < .5 else 1 - (2 - 2 * p) ** 3 / 2
+
+
+def persona(cr, W, H, p, opening):
+    """The persona3 site's three wipes, slanted."""
+    for i, c in reversed(list(enumerate(("#0d1a3a", "#1a6aff", "#7dd4fc")))):
+        q = inout(min(1, max(0, p * 1.3 - (i * .15 if opening else (2 - i) * .15)))); s = H * .28
+        x = (W + 2 * s) * q - s
+        cr.set_source_rgb(*(int(c[j:j + 2], 16) / 255 for j in (1, 3, 5)))
+        if opening: pts = ((x + s, 0), (W + s, 0), (W + s, H), (x, H))
+        else: pts = ((-s, 0), (x + s, 0), (x, H), (-s, H))
+        cr.move_to(*pts[0]); [cr.line_to(*a) for a in pts[1:]]; cr.close_path(); cr.fill()
+
+
+tiles = {}
+def minecraft(cr, W, H, p, opening):
+    """Blocks placed and broken in random order."""
+    B = 96
+    if (W, H) not in tiles:
+        f = CRAFT / "dirt.png"
+        s = cairo.ImageSurface(cairo.FORMAT_RGB24, W + B, H + B); c = cairo.Context(s); c.set_source_rgb(.18, .13, .09); c.paint()
+        if f.exists():
+            c.scale(B / 16, B / 16); Gdk.cairo_set_source_pixbuf(c, GdkPixbuf.Pixbuf.new_from_file(str(f)), 0, 0)
+            c.get_source().set_extend(cairo.EXTEND_REPEAT); c.get_source().set_filter(cairo.FILTER_NEAREST); c.paint(); c.set_source_rgba(0, 0, 0, .6); c.paint()
+        order = [(x, y) for y in range(0, H, B) for x in range(0, W, B)]; random.Random(4).shuffle(order); tiles[W, H] = s, order
+    s, order = tiles[W, H]; n = round(len(order) * p); show = order[n:] if opening else order[:n]
+    if not show: return
+    for x, y in show: cr.rectangle(x, y, B, B)
+    cr.set_source_surface(s, 0, 0); cr.fill()
+    if not opening and p >= 1:
+        l = PangoCairo.create_layout(cr); l.set_font_description(Pango.FontDescription("Craft Pixel 24")); l.set_text("Loading terrain...", -1); w, h = l.get_pixel_size()
+        for d, c in ((3, .25), (0, 1)): cr.set_source_rgb(c, c, c); cr.move_to((W - w) / 2 + d, (H - h) / 2 + d); PangoCairo.show_layout(cr, l)
+
+
+def mono(cr, W, H, p, opening):
+    """A plain dip to the background color."""
+    cr.set_source_rgba(*rgb[0], 1 - smooth(p) if opening else smooth(p)); cr.paint()
+
+
+draw = {"persona": persona, "minecraft": minecraft}.get(style, mono)
+state = {"phase": "close", "t": None}
+windows = []
+
+
+def paint(w, cr):
+    cr.set_operator(cairo.OPERATOR_SOURCE); cr.set_source_rgba(0, 0, 0, 0); cr.paint(); cr.set_operator(cairo.OPERATOR_OVER)
+    if state["t"] is None: state["t"] = time.monotonic()   # start counting once the first frame is really on screen
+    age = time.monotonic() - state["t"]
+    if state["phase"] == "close": draw(cr, w.get_allocated_width(), w.get_allocated_height(), min(1, age / CLOSE), False)
+    else: draw(cr, w.get_allocated_width(), w.get_allocated_height(), min(1, age / OPEN) if state["phase"] == "open" else 0, True) if state["phase"] == "open" else draw(cr, w.get_allocated_width(), w.get_allocated_height(), 1, False)
+
+
+def tick(*_):
+    if state["t"] is not None:
+        age = time.monotonic() - state["t"]
+        if state["phase"] == "close" and age > CLOSE + .03: state.update(phase="hold", t=time.monotonic()); print("covered", flush=True); [w.queue_draw() for w in windows]
+        elif state["phase"] == "hold" and age > HOLD: go()
+        elif state["phase"] == "open" and age > OPEN: Gtk.main_quit(); return False
+    if state["phase"] != "hold": [w.queue_draw() for w in windows]
+    return True
+
+
+def go(*_):
+    if state["phase"] != "open": state.update(phase="open", t=None)
+    return False
+
+
+d = Gdk.Display.get_default()
+for i in range(d.get_n_monitors()):
+    w = Gtk.Window(); L.init_for_window(w); L.set_namespace(w, "theme-curtain"); L.set_layer(w, L.Layer.OVERLAY); L.set_exclusive_zone(w, -1); L.set_monitor(w, d.get_monitor(i))
+    for e in (L.Edge.TOP, L.Edge.BOTTOM, L.Edge.LEFT, L.Edge.RIGHT): L.set_anchor(w, e, True)
+    w.set_app_paintable(True); w.set_visual(w.get_screen().get_rgba_visual()); w.connect("draw", paint); w.show_all(); windows.append(w)
+GLib.io_add_watch(sys.stdin, GLib.PRIORITY_DEFAULT, GLib.IOCondition.IN | GLib.IOCondition.HUP, go)
+GLib.timeout_add(12, tick)
+Gtk.main()

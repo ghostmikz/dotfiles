@@ -1,0 +1,6 @@
+#!/bin/sh
+# Bar for the current theme: its own if it has one, otherwise waybar
+t=$HOME/.config/themes
+layout=$(sed -n 's/^layout = //p' "$t/$(cat "$t/_state/current")/theme.conf")
+[ -x "$t/_layouts/$layout/bar" ] && exec "$t/_layouts/$layout/bar"
+exec waybar "$@"

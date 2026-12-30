@@ -1,0 +1,122 @@
+/* Chest inventory: 9 x 6 slots of 72px */
+configuration {
+    modi: "drun,run";
+    show-icons: true;
+    icon-theme: "CraftPixel";
+    drun-display-format: "{name}";
+}
+@import "~/.config/rofi/colors.rasi"
+* {
+    font: "Craft Pixel 12";
+    background-color: transparent;
+    text-color: #404040;
+}
+window {
+    transparency: "real";
+    location: center;
+    anchor: center;
+    width: 704px;
+    height: 528px;
+    border: 0;
+    padding: 0;
+    background-image: url("@@layout_dir@@/img/chest.png");
+}
+mainbox {
+    spacing: 0;
+    padding: 0;
+    children: [ "inputbar",
+        "listview" ];
+}
+inputbar {
+    padding: 18px 28px 0 32px;
+    margin: 0;
+    spacing: 16px;
+    children: [ "textbox-current-entry",
+        "entry" ];
+    expand: false;
+}
+textbox-current-entry {
+    expand: true;
+    padding: 10px 0;
+    text-color: #404040;
+}
+entry {
+    expand: false;
+    width: 280px;
+    padding: 8px 10px;
+    border: 2px;
+    border-color: #a0a0a0;
+    background-color: #000000;
+    text-color: #ffffff;
+    placeholder: "Search...";
+    placeholder-color: #707070;
+    cursor-color: #ffffff;
+}
+listview {
+    border: 0;
+    columns: 9;
+    lines: 6;
+    fixed-height: true;
+    fixed-columns: true;
+    spacing: 0;
+    padding: 14px 28px 0 28px;
+    scrollbar: false;
+    cycle: true;
+    flow: horizontal;
+}
+element {
+    padding: 8px;
+    margin: 0;
+    spacing: 0;
+    children: [ "element-icon" ];
+    cursor: pointer;
+}
+element-icon {
+    size: 56px;
+    horizontal-align: 0.5;
+    vertical-align: 0.5;
+}
+element-text {
+    text-color: #404040;
+    vertical-align: 0.5;
+}
+error-message {
+    padding: 24px;
+    background-color: #c6c6c6;
+}
+element normal.normal {
+    background-color: transparent;
+    text-color: #404040;
+}
+element normal.urgent {
+    background-color: transparent;
+    text-color: #404040;
+}
+element normal.active {
+    background-color: transparent;
+    text-color: #404040;
+}
+element alternate.normal {
+    background-color: transparent;
+    text-color: #404040;
+}
+element alternate.urgent {
+    background-color: transparent;
+    text-color: #404040;
+}
+element alternate.active {
+    background-color: transparent;
+    text-color: #404040;
+}
+element selected.normal {
+    background-color: #ffffff80;
+    text-color: #404040;
+}
+element selected.urgent {
+    background-color: #ffffff80;
+    text-color: #404040;
+}
+element selected.active {
+    background-color: #ffffff80;
+    text-color: #404040;
+}

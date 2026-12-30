@@ -1,0 +1,187 @@
+#!/usr/bin/python3
+"""Pick a theme like picking a persona: a hand of cards dealt over the desktop.
+
+Arrows, mouse or scroll to move, Enter or click to choose, Esc to put the cards back.
+"""
+import fcntl, hashlib, importlib.machinery, math, os, signal, subprocess, sys, time
+from pathlib import Path
+import cairo, gi
+for n, v in (("Gtk", "3.0"), ("Gdk", "3.0"), ("GtkLayerShell", "0.1")): gi.require_version(n, v)
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, GtkLayerShell as L
+sys.dont_write_bytecode = True
+HERE, THEMES, CACHE = Path(__file__).resolve().parent, Path.home() / ".config/themes", Path.home() / ".cache/theme-cards"
+hud = importlib.machinery.SourceFileLoader("hud", str(HERE / "hud.py")).load_module(); T, hx = hud.text, hud.hx
+CW, CH, GAP = 340, 476, 300   # a card at full size, and the space between cards
+clamp = lambda x: min(1, max(0, x))
+out = lambda p: 1 - (1 - clamp(p)) ** 4
+ROMAN = ("0", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII", "XIII", "XIV", "XV", "XVI", "XVII", "XVIII", "XIX", "XX", "XXI")
+
+
+def back():
+    return cairo.ImageSurface.create_from_png(str(HERE / "img/card.png"))
+
+
+def front(name, num):
+    """The card's face: the theme's wallpaper inside the card's own frame. Kept, since wallpapers are big."""
+    pic = next((p for p in sorted((THEMES / name).glob("wallpaper.*"))), None)
+    key = hashlib.md5(f"3{name}{num}{pic}{pic.stat().st_mtime if pic else 0}".encode()).hexdigest(); f = CACHE / f"{key}.png"
+    if f.exists(): return cairo.ImageSurface.create_from_png(str(f))
+    s = back(); c = cairo.Context(s); x, y, w, h = 27, 27, CW - 54, CH - 54
+    c.rectangle(x, y, w, h); c.clip(); c.set_source_rgb(*hx("#0a1450")[:3]); c.paint()
+    if pic:
+        pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(pic), -1, h, True)
+        if pb.get_width() < w: pb = pb.scale_simple(w, pb.get_height() * w // pb.get_width(), GdkPixbuf.InterpType.BILINEAR)
+        Gdk.cairo_set_source_pixbuf(c, pb, x - (pb.get_width() - w) / 2, y - (pb.get_height() - h) / 2); c.paint()
+    c.move_to(x, y); c.line_to(x + 92, y); c.line_to(x, y + 92); c.close_path(); c.set_source_rgba(1, 1, 1, 1); c.fill()
+    T(c, ROMAN[num % 22], "Anton", 26, x + 10, y + 36, hx("#0a1450"))
+    CACHE.mkdir(parents=True, exist_ok=True); s.write_to_png(str(f)); return s
+
+
+def shrink(pic, shade=0):
+    """A card at resting size, dimmed if asked, so idle cards need no scaling."""
+    w, h = round(CW * .74), round(CH * .74); s = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h); c = cairo.Context(s)
+    c.save(); c.scale(w / CW, h / CH); c.set_source_surface(pic, 0, 0); c.get_source().set_filter(cairo.FILTER_BEST); c.paint(); c.restore()
+    if shade: c.set_operator(cairo.OPERATOR_ATOP); c.set_source_rgba(.01, .03, .2, shade); c.paint()
+    return s
+
+
+class Picker:
+    def __init__(self):
+        self.names = sorted(p.parent.name for p in THEMES.glob("*/theme.conf")); now = (THEMES / "_state/current").read_text().strip()
+        self.sel = self.names.index(now) if now in self.names else 0
+        self.back = back(); self.faces = [front(n, i) for i, n in enumerate(self.names)]
+        self.small, self.dark, self.shown, self.spots = shrink(self.back), [shrink(f, .5) for f in self.faces], None, []
+        self.labels = {}; [self.label(i, r) for i in range(len(self.names)) for r in (False, True)]
+        self.pos, self.lift, self.born, self.end, self.chosen, self.last = float(self.sel), [0.0] * len(self.names), None, 0, None, 0
+        def layer(name, draw):
+            w = Gtk.Window(); L.init_for_window(w); L.set_namespace(w, name); L.set_layer(w, L.Layer.OVERLAY); L.set_exclusive_zone(w, -1)
+            for e in (L.Edge.TOP, L.Edge.BOTTOM, L.Edge.LEFT, L.Edge.RIGHT): L.set_anchor(w, e, True)
+            w.set_app_paintable(True); w.set_visual(w.get_screen().get_rgba_visual()); w.connect("draw", draw); return w
+        self.shade = layer("persona-shade", self.dim); self.shade.show_all(); w = self.win = layer("persona-cards", self.draw)
+        L.set_keyboard_mode(w, L.KeyboardMode.EXCLUSIVE)
+        w.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.SCROLL_MASK)
+        w.connect("key-press-event", self.key); w.connect("motion-notify-event", self.hover); w.connect("button-press-event", self.click)
+        w.connect("scroll-event", lambda _, e: self.move({Gdk.ScrollDirection.UP: -1, Gdk.ScrollDirection.DOWN: 1}.get(e.direction, 0)))
+        w.show_all(); GLib.timeout_add(14, self.tick)
+
+    def move(self, d):
+        if not self.end: self.sel = (self.sel + d) % len(self.names)
+
+    def key(self, _, e):
+        k = Gdk.keyval_name(e.keyval)
+        if k in ("Left", "Up", "ISO_Left_Tab", "h"): self.move(-1)
+        elif k in ("Right", "Down", "Tab", "l"): self.move(1)
+        elif k in ("Return", "KP_Enter", "space"): self.choose()
+        elif k == "Escape": self.close()
+        return True
+
+    def under(self, e): return next((i for i, x0, x1, y0, y1 in sorted(self.spots, key=lambda s: s[0] != self.sel) if x0 < e.x < x1 and y0 < e.y < y1), None) if self.born else None
+    def hover(self, _, e):
+        i = self.under(e)
+        if i is not None and not self.end and time.monotonic() - self.born > .8: self.sel = i
+    def click(self, _, e):
+        i = self.under(e)
+        if e.button == 3 or i is None: self.close()
+        else: self.sel = i; self.choose()
+
+    def choose(self):
+        if not self.end: self.chosen, self.end = self.sel, time.monotonic()
+    def close(self):
+        if not self.end: self.end = time.monotonic()
+
+    def tick(self):
+        now = time.monotonic(); dt = min(.05, now - self.last); self.last = now; ease = 1 - math.exp(-dt * 14); busy = self.born is None or now - self.born < 1.2 or self.end
+        n = len(self.names); room = self.win.get_allocated_width() - 120; middle = (n - 1) / 2; half = max(0, middle - (room / GAP - 1.2) / 2)
+        goal = min(middle + half, max(middle - half, self.sel))   # stays centered until there are too many cards to fit
+        if abs(goal - self.pos) > .002: self.pos += (goal - self.pos) * (ease if self.born else 1); busy = True
+        for i in range(n):
+            g = float(i == self.sel)
+            if abs(g - self.lift[i]) > .003: self.lift[i] += (g - self.lift[i]) * ease; busy = True
+        if self.end and now - self.end > (.42 if self.chosen is not None else .3):
+            if self.chosen is not None:
+                cmd = [str(Path.home() / ".local/bin/theme"), "set", self.names[self.chosen]]
+                subprocess.Popen(cmd, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.win.destroy(); Gtk.main_quit(); return False
+        if busy: self.refresh()
+        return True
+
+    def look(self):
+        """Where every card is right now: x, y, scale, tilt, flip, raised, label opacity."""
+        W, H, now = self.win.get_allocated_width(), self.win.get_allocated_height(), time.monotonic()
+        age, gone, cards = now - (self.born or now), (now - self.end) if self.end else 0, []
+        for i, up in enumerate(self.lift):
+            up = 0 if up < .004 else 1 if up > .996 else up; t = age - .05 * i; deal, turn = out(t / .45), clamp((t - .22) / .32)
+            z = .74 + .26 * up; x, y = W / 2 + (i - self.pos) * GAP, H / 2 + 14 - 34 * up + (1 - deal) * (H * .8) + abs(i - self.pos) * 7 * (1 - up)
+            if self.end and i == self.chosen: z *= 1 + .16 * out(gone / .3)
+            elif self.end: y += H * .9 * clamp(gone / .3) ** 2
+            cards.append((round(x, 1), round(y, 1), round(z, 3), round((i - self.pos) * 2.2 * (1 - up) + (1 - deal) * 14, 2), round(math.cos(math.pi * turn), 3), round(up, 3), round(clamp((age - .4 - .05 * i) / .2) * (1 - clamp(gone / .15)), 2)))
+        return cards
+
+    def boxes(self, i, card):
+        """The screen areas a card and its label may touch."""
+        x, y, z, tilt, *_ = card; r = math.radians(abs(tilt)); w, h = CW * z / 2, CH * z / 2; a, b = w * math.cos(r) + h * math.sin(r) + 34, h * math.cos(r) + w * math.sin(r) + 34
+        H = self.win.get_allocated_height(); return (x - a, y - b, 2 * a, 2 * b), (x - 210, H / 2 + 200, 440, 130)
+
+    def refresh(self):
+        new = self.look()
+        for i, card in enumerate(new):
+            old = self.shown[i] if self.shown else None
+            if card != old:
+                for state in (old, card):
+                    if state: [self.win.queue_draw_area(*(int(v) for v in b)) for b in self.boxes(i, state)]
+        self.shown = new
+        if self.born is None: self.win.queue_draw()
+        elif time.monotonic() - self.born < .4 or self.end: self.shade.queue_draw()
+
+    def label(self, i, red):
+        """A name, drawn once at full size: a new font size every frame is what makes text slow."""
+        if (i, red) not in self.labels:
+            name = self.names[i].upper(); s = cairo.ImageSurface(cairo.FORMAT_ARGB32, 900, 90)
+            self.labels[i, red] = s, T(cairo.Context(s), name, "Anton Italic", 46, 20, 60, hx("#e01030" if red else "#3ce2ff"))
+        return self.labels[i, red]
+
+    def dim(self, _, c):   # the dark layer is its own surface, so moving cards never repaint it
+        now = time.monotonic(); a = .74 * out((now - self.born) / .3) if self.born else 0
+        if self.end and self.chosen is None: a *= 1 - clamp((now - self.end) / .3)
+        c.set_operator(cairo.OPERATOR_SOURCE); c.set_source_rgba(.01, .03, .16, a); c.paint()
+
+    def draw(self, _, c):
+        if self.born is None: self.born = time.monotonic()
+        c.set_operator(cairo.OPERATOR_SOURCE); c.set_source_rgba(0, 0, 0, 0); c.paint(); c.set_operator(cairo.OPERATOR_OVER)
+        cards = self.shown = self.look(); x0, y0, x1, y1 = c.clip_extents(); self.spots = []
+        hit = lambda b: b[0] < x1 and b[0] + b[2] > x0 and b[1] < y1 and b[1] + b[3] > y0
+        for i in sorted(range(len(cards)), key=lambda i: cards[i][5]):   # the raised card is drawn last, on top
+            x, y, z, tilt, flip, up, _ = cards[i]; w, h = CW * z / 2, CH * z / 2; self.spots.append((i, x - w, x + w, y - h, y + h))
+            if not hit(self.boxes(i, cards[i])[0]): continue
+            c.save(); c.translate(x, y); c.rotate(math.radians(tilt)); c.scale(z * max(.02, abs(flip)), z)
+            if up:   # the pink and white offcut from the menu's spike, behind the card
+                for dx, dy, col in ((22, 20, hx("#eb5078", up)), (12, 11, (1, 1, 1, up))): c.move_to(-CW / 2 + dx - 8, -CH / 2 + dy); c.line_to(CW / 2 + dx, -CH / 2 + dy + 10); c.line_to(CW / 2 + dx - 4, CH / 2 + dy); c.line_to(-CW / 2 + dx, CH / 2 + dy - 6); c.close_path(); c.set_source_rgba(*col); c.fill()
+            def put(pic, a=1):
+                c.save(); c.scale(CW / pic.get_width(), CH / pic.get_height()); c.set_source_surface(pic, -pic.get_width() / 2, -pic.get_height() / 2); c.get_source().set_filter(cairo.FILTER_BILINEAR); c.paint_with_alpha(a) if a < 1 else c.paint(); c.restore()
+            if flip > 0: put(self.back if up else self.small)
+            elif up < 1: put(self.dark[i]); up and put(self.faces[i], up)
+            else: put(self.faces[i])
+            c.restore()
+        for i, card in enumerate(cards):   # names under the cards, white slash and red text on the chosen one
+            up, a = card[5:]; b = self.boxes(i, card)[1]
+            if not a or not hit(b): continue
+            x, y = card[0], self.win.get_allocated_height() / 2 + 262 + 6 * up; px = 30 + 16 * up; pic, tw = self.label(i, up > .5); tw *= px / 46
+            c.save(); c.translate(x, y); c.transform(cairo.Matrix(1, -.05, -.1, 1, 0, 0))
+            if up:
+                b = tw / 2 + 26
+                for dx, dy, col in ((-5, 6, hx("#eb5078", a)), (0, 0, (1, 1, 1, a))): c.move_to(-b * up + dx, -px * .78 + dy); c.line_to((b + 70) * up + dx, -px * .3 + dy); c.line_to(-b * up + dx, px * .62 + dy); c.close_path(); c.set_source_rgba(*col); c.fill()
+            c.translate(-tw / 2, px * .4); c.scale(px / 46, px / 46); c.set_source_surface(pic, -20, -60); c.paint_with_alpha(a if up > .5 else a * .85); c.restore()
+
+
+def main():
+    lock = open(Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "persona-cards.lock", "a+")
+    try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:   # already open: the same key closes it
+        lock.seek(0); pid = lock.read().strip()
+        if pid.isdigit(): os.kill(int(pid), signal.SIGUSR1)
+        return
+    lock.truncate(0); lock.write(str(os.getpid())); lock.flush()
+    p = Picker(); GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, lambda: p.close() or True); Gtk.main()
+
+
+if __name__ == "__main__": main()

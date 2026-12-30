@@ -1,0 +1,9 @@
+[Unit]
+Description=Themed notification popups
+PartOf=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.Notifications
+ExecStart=%h/.local/bin/theme-toasts
+Restart=on-failure

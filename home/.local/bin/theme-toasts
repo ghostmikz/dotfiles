@@ -1,0 +1,335 @@
+#!/usr/bin/python3
+"""Notification popups that change shape and motion with the desktop theme.
+
+Speaks the standard org.freedesktop.Notifications protocol, in place of dunst.
+A theme picks its style with `toast = minecraft | persona | mono` in theme.conf.
+Left click opens, right click dismisses.
+"""
+import math, re, time
+from pathlib import Path
+import cairo, gi
+gi.require_version("Gtk", "3.0"); gi.require_version("Gdk", "3.0"); gi.require_version("GtkLayerShell", "0.1"); gi.require_version("PangoCairo", "1.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, GtkLayerShell, Pango, PangoCairo
+
+THEMES = Path.home() / ".config/themes"
+CRAFT = THEMES / "_layouts/minecraft/img"
+WIDTH, MAX = 480, 5
+XML = """<node><interface name="org.freedesktop.Notifications">
+<method name="Notify"><arg type="s" direction="in"/><arg type="u" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="as" direction="in"/><arg type="a{sv}" direction="in"/><arg type="i" direction="in"/><arg type="u" direction="out"/></method>
+<method name="CloseNotification"><arg type="u" direction="in"/></method>
+<method name="GetCapabilities"><arg type="as" direction="out"/></method>
+<method name="GetServerInformation"><arg type="s" direction="out"/><arg type="s" direction="out"/><arg type="s" direction="out"/><arg type="s" direction="out"/></method>
+<signal name="NotificationClosed"><arg type="u"/><arg type="u"/></signal>
+<signal name="ActionInvoked"><arg type="u"/><arg type="s"/></signal>
+</interface></node>"""
+
+
+def rgba(h, a=1.0):
+    return (*(int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)), a)
+
+
+def theme():
+    t = {"toast": "mono", "background": "#0a0a0a", "foreground": "#f2f2f2", "primary": "#ffffff",
+         "on_primary": "#000000", "secondary": "#bdbdbd", "muted": "#3a3a3a", "outline": "#7a7a7a", "error": "#e07a85"}
+    try:
+        name = (THEMES / "_state/current").read_text().strip()
+        for line in (THEMES / name / "theme.conf").read_text().splitlines():
+            if "=" in line and not line.startswith("#"):
+                k, v = line.split("=", 1)
+                t[k.strip()] = v.strip()
+    except OSError:
+        pass
+    return t
+
+
+def text(cr, s, font, color, x, y, width, lines=1, markup=False):
+    """Draw text and return its height."""
+    lay = PangoCairo.create_layout(cr)
+    lay.set_font_description(Pango.FontDescription(font))
+    lay.set_width(int(width * Pango.SCALE)); lay.set_height(-lines)
+    lay.set_wrap(Pango.WrapMode.WORD_CHAR); lay.set_ellipsize(Pango.EllipsizeMode.END)
+    if markup:
+        try:
+            _, attrs, plain, _ = Pango.parse_markup(s, -1, "\0")
+            lay.set_text(plain, -1); lay.set_attributes(attrs)
+        except GLib.Error:
+            lay.set_text(s, -1)
+    else:
+        lay.set_text(s, -1)
+    if color:
+        cr.set_source_rgba(*color); cr.move_to(x, y); PangoCairo.show_layout(cr, lay)
+    return lay.get_pixel_size()[1]
+
+
+def picture(cr, pb, x, y, size, sharp=False):
+    s = size / max(pb.get_width(), pb.get_height())
+    cr.save(); cr.translate(x + (size - pb.get_width() * s) / 2, y + (size - pb.get_height() * s) / 2); cr.scale(s, s)
+    Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0)
+    cr.get_source().set_filter(cairo.FILTER_NEAREST if sharp else cairo.FILTER_GOOD)
+    cr.paint(); cr.restore()
+
+
+def rounded(cr, x, y, w, h, r):
+    r = min(r, w / 2, h / 2); cr.new_sub_path()
+    for cx, cy, a in ((x + w - r, y + r, -90), (x + w - r, y + h - r, 0), (x + r, y + h - r, 90), (x + r, y + r, 180)):
+        cr.arc(cx, cy, r, math.radians(a), math.radians(a + 90))
+    cr.close_path()
+
+
+def slab(cr, x, y, w, h, k):
+    cr.move_to(x + k, y); cr.line_to(x + w, y); cr.line_to(x + w - k, y + h); cr.line_to(x, y + h); cr.close_path()
+
+
+def back(p, s=1.7):   # ease out with a little overshoot
+    p -= 1
+    return p * p * ((s + 1) * p + s) + 1
+
+
+class Minecraft:
+    """The achievement popup, at GUI scale 2."""
+    W, time = 400, .6
+    F = "Craft Pixel 12"
+
+    def height(self, cr, n):
+        b = text(cr, n.body, self.F, None, 0, 0, 320, 4, True) if n.body else 0
+        return max(64, 14 + 20 + b + (18 if n.value is not None else 0) + 12)
+
+    def enter(self, p):
+        return (1 - (1 - (1 - p) ** 2)) * (self.W + 20), 0, 1, 1
+
+    def draw(self, cr, n, w, h, t, age):
+        im = GdkPixbuf.Pixbuf.new_from_file(str(CRAFT / "toast.png"))
+        b = 4
+        for sx, sw, dx, dw in ((0, b, 0, 8), (b, 160 - 2 * b, 8, w - 16), (160 - b, b, w - 8, 8)):
+            for sy, sh, dy, dh in ((0, b, 0, 8), (b, 32 - 2 * b, 8, h - 16), (32 - b, b, h - 8, 8)):
+                part = im.new_subpixbuf(sx, sy, sw, sh)
+                cr.save(); cr.rectangle(dx, dy, dw, dh); cr.clip(); cr.translate(dx, dy); cr.scale(dw / sw, dh / sh)
+                Gdk.cairo_set_source_pixbuf(cr, part, 0, 0); cr.get_source().set_filter(cairo.FILTER_NEAREST); cr.get_source().set_extend(cairo.EXTEND_PAD)
+                cr.paint(); cr.restore()
+        pb = n.pixbuf
+        if pb:
+            pb = pb.scale_simple(16, 16, GdkPixbuf.InterpType.BILINEAR)
+        else:
+            low = n.summary.lower()
+            item = ("volume" if "volume" in low or "mute" in low else "light" if "brightness" in low
+                    else "tnt" if n.urgency == 2 else "bell")
+            pb = GdkPixbuf.Pixbuf.new_from_file(str(CRAFT / f"{item}.png"))
+        picture(cr, pb, 16, 16, 32, True)
+        text(cr, n.summary, self.F, rgba("#ff5555" if n.urgency == 2 else "#ffff00"), 60, 14, w - 76)
+        y = 34
+        if n.body:
+            y += text(cr, n.body, self.F, (1, 1, 1, 1), 60, y, w - 76, 4, True)
+        if n.value is not None:   # experience bar
+            for f, frac in (("xp-empty", 1), ("xp-full", n.value / 100)):
+                pb = GdkPixbuf.Pixbuf.new_from_file(str(CRAFT / f"{f}.png"))
+                cr.save(); cr.rectangle(60, y + 4, (w - 76) * frac, 10); cr.clip(); cr.translate(60, y + 4); cr.scale((w - 76) / 182, 2)
+                Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0); cr.get_source().set_filter(cairo.FILTER_NEAREST); cr.paint(); cr.restore()
+
+
+class Persona:
+    """A party bar from the user's persona3 site: portrait, white slash, red edge, NEW sticker."""
+    W, time = 460, .42
+    IMG = THEMES / "_layouts/persona/img"
+    T, B, X, TOP = "Anton Italic 15", "Adwaita Sans Bold 10", 186, 14
+
+    def height(self, cr, n):
+        b = text(cr, n.body, self.B, None, 0, 0, self.W - self.X - 16, 3, True) if n.body else 0
+        return max(98, self.TOP + 18 + 26 + b + (30 if n.value is not None else 0) + 12)
+
+    def enter(self, p):
+        return (1 - p) ** 4 * (self.W + 30), 0, 1, 1
+
+    def draw(self, cr, n, w, h, t, age):
+        hot, top, bh, end = n.urgency == 2, self.TOP, h - self.TOP - 6, w + 12   # runs off the screen edge
+        late = lambda start, dur: 1 - (1 - min(1, max(0, (age - start) / dur))) ** 4
+        r = late(.25, .3)   # red edge peeking out on top
+        cr.move_to(end - 270 * r, top - 6); cr.line_to(end, top - 6); cr.line_to(end, top + bh - 6); cr.line_to(end - 290 * r, top + bh - 6); cr.close_path()
+        cr.set_source_rgba(*rgba("#3ce2ff" if hot else "#c4001a")); cr.fill()
+        shape = lambda: (cr.move_to(18, top), cr.line_to(end, top), cr.line_to(end, top + bh), cr.line_to(2, top + bh), cr.close_path())
+        shape(); cr.set_source_rgba(.067, .067, .067, 1); cr.fill()
+        cr.save(); shape(); cr.clip()
+        pb = GdkPixbuf.Pixbuf.new_from_file(str(self.IMG / f"char{n.id % 3 + 1}.png"))
+        s = max(bh / pb.get_height(), 200 / pb.get_width())
+        cr.save(); cr.translate(6 - 30 * (1 - late(.1, .5)), top); cr.scale(s, s); Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0); cr.paint(); cr.restore()
+        x = end - (end - 122) * late(.15, .4)   # white slash wipes in from the right
+        cr.move_to(x, top); cr.line_to(end, top); cr.line_to(end, top + bh); cr.line_to(x + 48, top + bh); cr.close_path()
+        cr.set_source_rgba(*rgba("#c4001a" if hot else "#ffffff")); cr.fill()
+        shade = cairo.LinearGradient(0, top + bh - 6, 0, top + bh); shade.add_color_stop_rgba(0, 0, 0, 0, 0); shade.add_color_stop_rgba(1, 0, 0, 0, .4)
+        cr.set_source(shade); cr.rectangle(0, top + bh - 6, end, 6); cr.fill()
+        cr.restore()
+        a = min(1, max(0, (age - .3) / .15)); ink = rgba("#ffffff" if hot else "#111111", a)
+        x, y, sticker = self.X, top + 9, n.value is None and not hot
+        if n.pixbuf and a: picture(cr, n.pixbuf, x, y + 1, 24); x += 32
+        text(cr, n.summary.upper(), self.T, ink, x, y, w - x - (72 if sticker else 60 if n.value is not None else 16))
+        y += 29
+        if n.body: y += text(cr, n.body, self.B, rgba("#ffffff" if hot else "#2b2f45", a), self.X, y, w - self.X - 16, 3, True)
+        if n.value is not None:   # like the HP and SP readouts: slanted number over a two-tone line
+            text(cr, str(n.value), "Anton Italic 24", ink, w - 60, top + 4, 60)
+            full = w - self.X - 24
+            for dy, dh, c in ((8, 7, "#3ce2ff"), (15, 3, "#111111")):
+                cr.set_source_rgba(0, 0, 0, .12 * a); cr.rectangle(self.X, y + dy, full, dh); cr.fill()
+                cr.set_source_rgba(*rgba(c, a)); cr.rectangle(self.X, y + dy, full * n.value / 100, dh); cr.fill()
+        if sticker and age > .45:
+            k = .5 + .5 * back(min(1, (age - .45) / .25), 3)
+            cr.save(); cr.translate(w - 36, 22); cr.rotate(.08); cr.scale(k, k)
+            picture(cr, GdkPixbuf.Pixbuf.new_from_file(str(self.IMG / "new.png")), -33, -33, 66); cr.restore()
+
+
+class Mono:
+    """A quiet terminal line that types itself out."""
+    W, time = 380, .25
+    T, B = "JetBrainsMono Nerd Font Bold 10.5", "JetBrainsMono Nerd Font 9.5"
+
+    def height(self, cr, n):
+        b = text(cr, n.body, self.B, None, 0, 0, 330, 4, True) if n.body else 0
+        return 14 + 20 + (b + 4 if n.body else 0) + (18 if n.value is not None else 0) + 12
+
+    def enter(self, p):
+        return 0, 0, p, 1
+
+    def draw(self, cr, n, w, h, t, age):
+        c = rgba(t["error"] if n.urgency == 2 else t["primary"])
+        cr.rectangle(0, 0, w, h); cr.set_source_rgba(*rgba(t["background"], .82)); cr.fill()
+        cr.rectangle(0, 0, 3, h); cr.set_source_rgba(*c); cr.fill()
+        shown = int(age * 45)
+        s = n.summary[:shown] + ("\u2588" if shown < len(n.summary) or int(age * 2) % 2 == 0 and age < 4 else "")
+        x = 18
+        if n.pixbuf: picture(cr, n.pixbuf, 16, 14, 18); x = 42
+        text(cr, "> " + s, self.T, c, x, 13, w - x - 14)
+        y = 38
+        if n.body: y += text(cr, n.body, self.B, rgba(t["secondary"], min(1, age * 2)), 18, y, w - 32, 4, True)
+        if n.value is not None:
+            k = round(n.value / 100 * 28)
+            text(cr, "[" + "#" * k + "." * (28 - k) + f"] {n.value}%", self.B, rgba(t["foreground"]), 18, y, w - 24)
+        if n.left is not None: cr.rectangle(0, h - 2, w * n.left, 2); cr.set_source_rgba(*c); cr.fill()
+
+
+STYLES = {"minecraft": Minecraft(), "persona": Persona(), "mono": Mono()}
+
+
+class Toast:
+    left = None
+
+
+class Server:
+    def __init__(self):
+        self.list, self.next, self.conn, self.timer = [], 1, None, 0
+        self.theme, self.style = theme(), STYLES["mono"]
+        w = self.win = Gtk.Window()
+        GtkLayerShell.init_for_window(w); GtkLayerShell.set_namespace(w, "notifications")
+        GtkLayerShell.set_layer(w, GtkLayerShell.Layer.OVERLAY)
+        for e, m in ((GtkLayerShell.Edge.TOP, 10), (GtkLayerShell.Edge.RIGHT, 0)):
+            GtkLayerShell.set_anchor(w, e, True); GtkLayerShell.set_margin(w, e, m)
+        w.set_app_paintable(True); w.set_visual(w.get_screen().get_rgba_visual()); w.set_size_request(WIDTH, 10)
+        a = self.area = Gtk.DrawingArea(); a.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        a.connect("draw", self.draw); a.connect("button-press-event", self.click); w.add(a)
+        Gio.bus_own_name(Gio.BusType.SESSION, "org.freedesktop.Notifications", Gio.BusNameOwnerFlags.REPLACE,
+                         self.on_bus, None, lambda *_: Gtk.main_quit())
+
+    def on_bus(self, conn, _):
+        self.conn = conn
+        conn.register_object("/org/freedesktop/Notifications", Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0], self.call, None, None)
+
+    def call(self, conn, sender, path, iface, method, args, inv):
+        if method == "Notify":
+            inv.return_value(GLib.Variant("(u)", (self.notify(*args.unpack()),)))
+        elif method == "CloseNotification":
+            for n in self.list:
+                if n.id == args.unpack()[0]: self.close(n, 3)
+            inv.return_value(None)
+        elif method == "GetCapabilities":
+            inv.return_value(GLib.Variant("(as)", (["body", "body-markup", "actions", "icon-static"],)))
+        else:
+            inv.return_value(GLib.Variant("(ssss)", ("theme-toasts", "ghostmikz", "1.0", "1.2")))
+
+    def icon(self, app_icon, hints):
+        raw = hints.get("image-data") or hints.get("image_data") or hints.get("icon_data")
+        try:
+            if raw:
+                w, h, stride, alpha, bits, _, data = raw
+                return GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(bytes(data)), GdkPixbuf.Colorspace.RGB, alpha, bits, w, h, stride)
+            for name in (hints.get("image-path"), app_icon, hints.get("desktop-entry")):
+                if not name: continue
+                if name.startswith("file://"): name = GLib.filename_from_uri(name)[0]
+                if name.startswith("/"): return GdkPixbuf.Pixbuf.new_from_file_at_scale(name, 64, 64, True)
+                th = Gtk.IconTheme.get_default()
+                if th.has_icon(name): return th.load_icon(name, 48, Gtk.IconLookupFlags.FORCE_SIZE)
+        except (GLib.Error, TypeError, ValueError):
+            pass
+
+    def notify(self, app, replaces, app_icon, summary, body, actions, hints, timeout):
+        self.theme = theme(); self.style = STYLES.get(self.theme["toast"], STYLES["mono"])
+        now, tag = time.monotonic(), hints.get("x-canonical-private-synchronous")
+        old = next((n for n in self.list if not n.gone and (n.id == replaces or tag and n.tag == tag)), None)
+        n = old or Toast()
+        if not old:
+            n.id, self.next, n.born, n.y = self.next, self.next + 1, now, None
+            self.list.insert(0, n)
+        n.app, n.summary, n.tag, n.gone = app, summary[:200] or app, tag, 0
+        n.body = re.sub(r"</?(?:a|img)\b[^>]*>", "", body[:1000]).strip()
+        n.actions, n.pixbuf, n.urgency = actions, self.icon(app_icon, hints), int(hints.get("urgency", 1))
+        v = hints.get("value"); n.value = max(0, min(100, int(v))) if isinstance(v, (int, float)) else None
+        n.life = timeout / 1000 if timeout > 0 else 0 if timeout == 0 or n.urgency == 2 else 6
+        n.ends = now + n.life + self.style.time if n.life else None
+        for extra in [k for k in self.list if not k.gone][MAX:]: self.close(extra, 1)
+        self.win.show_all()
+        if not self.timer: self.timer = GLib.timeout_add(16, self.tick)
+        return n.id
+
+    def close(self, n, why):
+        if not n.gone:
+            n.gone = time.monotonic()
+            self.conn.emit_signal(None, "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
+                                  "NotificationClosed", GLib.Variant("(uu)", (n.id, why)))
+
+    def tick(self):
+        now = time.monotonic()
+        for n in self.list:
+            if n.ends and now > n.ends: self.close(n, 1)
+        self.list = [n for n in self.list if not n.gone or now - n.gone < self.style.time]
+        if not self.list:
+            self.win.hide(); self.timer = 0
+            return False
+        self.area.queue_draw()
+        return True
+
+    def draw(self, area, cr):
+        now, st = time.monotonic(), self.style
+        cr.set_operator(cairo.OPERATOR_SOURCE); cr.set_source_rgba(0, 0, 0, 0); cr.paint(); cr.set_operator(cairo.OPERATOR_OVER)
+        y, region = 0, cairo.Region()
+        for n in self.list:
+            n.h = st.height(cr, n)
+            n.y = y if n.y is None else n.y + (y - n.y) * .25   # slide to a new place when others come and go
+            p = min(1, (now - n.born) / st.time)
+            if n.gone: p = min(p, max(0, 1 - (now - n.gone) / st.time))
+            n.left = max(0, (n.ends - now) / n.life) if n.ends else None
+            dx, dy, alpha, scale = st.enter(p)
+            x = WIDTH - st.W - 10
+            cr.save(); cr.rectangle(0, 0, WIDTH, 4000); cr.clip()
+            cr.translate(x + dx + st.W / 2, n.y + dy + n.h / 2); cr.scale(scale, scale); cr.translate(-st.W / 2, -n.h / 2)
+            if alpha < 1: cr.push_group()
+            st.draw(cr, n, st.W, n.h, self.theme, now - n.born)
+            if alpha < 1: cr.pop_group_to_source(); cr.paint_with_alpha(max(0, alpha))
+            cr.restore()
+            region.union(cairo.RectangleInt(int(x), int(n.y), st.W, int(n.h)))
+            if not n.gone: y += n.h + 8
+        need = int(max([y] + [n.y + n.h for n in self.list])) + 12
+        if abs(area.get_allocated_height() - need) > 1: GLib.idle_add(self.resize, need)
+        g = self.win.get_window()
+        if g: g.input_shape_combine_region(region, 0, 0)
+
+    def resize(self, h):
+        self.win.set_size_request(WIDTH, h); self.win.resize(WIDTH, h)
+
+    def click(self, _, ev):
+        for n in self.list:
+            if n.y <= ev.y <= n.y + n.h and not n.gone:
+                if ev.button == 1 and "default" in n.actions[::2]:
+                    self.conn.emit_signal(None, "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
+                                          "ActionInvoked", GLib.Variant("(us)", (n.id, "default")))
+                self.close(n, 2)
+                break
+
+
+Server()
+Gtk.main()

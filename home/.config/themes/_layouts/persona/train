@@ -1,0 +1,218 @@
+#!/usr/bin/python3
+"""Persona's living desktop: the train window, and the music player lying on the seat.
+
+Started by the bar, so it comes and goes with the theme. Idea, art layers and rain after
+Yujon Pradhananga's Persona-Quickshell (MIT), rewritten for GTK. It holds still on battery,
+and whenever windows cover it.
+"""
+import ctypes as C, importlib.machinery, json, math, os, signal, subprocess, sys, time
+from pathlib import Path
+import cairo, gi
+for n, v in (("Gtk", "3.0"), ("Gdk", "3.0"), ("GtkLayerShell", "0.1")): gi.require_version(n, v)
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, GtkLayerShell as L
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent; ART = HERE / "img/train"
+hud = importlib.machinery.SourceFileLoader("hud", str(HERE / "hud.py")).load_module(); T, hx = hud.text, hud.hx
+STILL = "--still" in sys.argv   # one unmoving picture, used to make the theme's wallpaper
+gl = C.CDLL("libOpenGL.so.0"); F, U = C.c_float, C.c_uint
+gl.glUniform1f.argtypes = [C.c_int, F]; gl.glUniform2f.argtypes = [C.c_int, F, F]
+
+VERT = b"""#version 150
+out vec2 at;
+void main() { vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); at = vec2(p.x, 1. - p.y); gl_Position = vec4(p * 2. - 1., 0., 1.); }"""
+FRAG = b"""#version 150
+in vec2 at; out vec4 col;
+uniform sampler2D sky, poles, seats, ripple;
+uniform vec2 size, look; uniform float t;
+float rnd(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float rain(vec2 p, float n, float speed) {
+    p.x += p.y * .05; float c = floor(p.x * n), r = rnd(vec2(c, n));
+    float y = p.y * 1.3 - t * speed * (.8 + .5 * r) + r * 9., k = rnd(vec2(c, floor(y)));
+    float f = fract(y), x = abs(fract(p.x * n) - .5);
+    return step(.62, k) * smoothstep(.80, .97, f) * step(f, .97) * smoothstep(.10, .02, x);
+}
+void main() {
+    float a = size.x / size.y, b = 2560. / 1463.;      // fill the screen, a little oversized so there is room to look around
+    vec2 uv = (at - .5) * (a < b ? vec2(a / b, 1.) : vec2(1., b / a)) / 1.03 + .5;
+    vec4 near = texture(seats, uv - look * .009);
+    if (near.a > .996) { col = vec4(near.rgb, 1.); return; }
+    vec2 far = uv + look * .006;
+    float cloud = smoothstep(.15, .6, texture(sky, far).a);
+    vec2 bend = (texture(ripple, far + vec2(t * .0040, t * .0022)).rg * 2. - 1.) * .006 * cloud;
+    vec3 c = texture(sky, far + bend).rgb;
+    c += vec3(.75, .92, 1.) * (rain(uv, 70., 1.5) * .55 + rain(uv + .37, 120., 1.1) * .3);
+    vec2 pu = uv + look * .002 - vec2(t * .55, 0.);
+    vec4 p = vec4(0.);                                  // smeared sideways, the way fast things look
+    for (int i = 0; i < 14; i++) p += textureLod(poles, pu + vec2(float(i) * .0012, 0.), 0.);
+    p /= 14.;
+    c = mix(c, p.rgb / max(p.a, .001), p.a);
+    col = vec4(near.rgb + c * (1. - near.a), 1.);      // the seats have their edges premultiplied
+}"""
+
+
+def child(*cmd, **kw):
+    return subprocess.Popen(cmd, preexec_fn=lambda: C.CDLL(None).prctl(1, signal.SIGTERM), stderr=subprocess.DEVNULL, **kw)
+def run(*cmd): subprocess.Popen(cmd, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def ask(*cmd): return subprocess.run(cmd, capture_output=True, text=True).stdout
+
+
+def follow(cmd, fn):
+    """Call fn with the output of a program that keeps talking."""
+    pipe = child(*cmd, stdout=subprocess.PIPE).stdout; os.set_blocking(pipe.fileno(), False)
+    def ready(_, cond):
+        data = pipe.read() or b""
+        if data: fn(data)
+        return bool(data) or not cond & GLib.IOCondition.HUP
+    GLib.io_add_watch(pipe, GLib.PRIORITY_DEFAULT, GLib.IOCondition.IN | GLib.IOCondition.HUP, ready)
+
+
+class Window:
+    """The train, filling one screen."""
+    def __init__(self, app, mon):
+        self.app, self.t, self.last, self.look, self.goal, self.timer = app, 0, None, [0, 0], (0, 0), 0
+        w = self.win = Gtk.Window(); L.init_for_window(w); L.set_namespace(w, "persona-train"); L.set_layer(w, L.Layer.BOTTOM); L.set_monitor(w, mon); L.set_exclusive_zone(w, -1)
+        for e in (L.Edge.TOP, L.Edge.BOTTOM, L.Edge.LEFT, L.Edge.RIGHT): L.set_anchor(w, e, True)
+        a = self.area = Gtk.GLArea(); a.set_required_version(3, 2); a.set_auto_render(False)
+        a.connect("realize", self.load); a.connect("render", self.draw); a.connect("resize", lambda *_: a.queue_render()); w.add(a)
+        w.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        w.connect("motion-notify-event", self.moved); w.connect("leave-notify-event", lambda *_: setattr(self, "goal", (0, 0)))
+        w.show_all()
+
+    def moved(self, _, e):
+        W, H = self.win.get_size(); self.goal = (2 * e.x / W - 1, 2 * e.y / H - 1)
+
+    def load(self, a):
+        a.make_current()
+        if a.get_error(): print("no graphics:", a.get_error().message, file=sys.stderr); return
+        prog = gl.glCreateProgram()
+        for kind, src in ((0x8B31, VERT), (0x8B30, FRAG)):
+            s = gl.glCreateShader(kind); gl.glShaderSource(s, 1, C.byref(C.c_char_p(src)), None); gl.glCompileShader(s); gl.glAttachShader(prog, s)
+            ok = C.c_int(); gl.glGetShaderiv(s, 0x8B81, C.byref(ok))
+            if not ok.value: log = C.create_string_buffer(2000); gl.glGetShaderInfoLog(s, 2000, None, log); print(log.value.decode(), file=sys.stderr)
+        gl.glLinkProgram(prog); gl.glUseProgram(prog); vao = U(); gl.glGenVertexArrays(1, C.byref(vao)); gl.glBindVertexArray(vao)
+        self.prog, self.vao, self.tex = prog, vao, []
+        for i, name in enumerate(("sky", "poles", "seats", "ripple")):
+            pb = GdkPixbuf.Pixbuf.new_from_file(str(ART / {"sky": "bg.png"}.get(name, name + ".png"))); w, h = pb.get_width(), pb.get_height()
+            data, fmt = pb.get_pixels(), 0x1908 if pb.get_has_alpha() else 0x1907
+            if name in ("poles", "seats"):   # premultiplied, so cut-out edges stay clean when scaled
+                s = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h); c = cairo.Context(s); Gdk.cairo_set_source_pixbuf(c, pb, 0, 0); c.paint(); s.flush(); data, fmt = bytes(s.get_data()), 0x80E1
+            x = U(); gl.glGenTextures(1, C.byref(x)); gl.glActiveTexture(0x84C0 + i); gl.glBindTexture(0x0DE1, x); gl.glPixelStorei(0x0CF5, 1 if fmt == 0x1907 and pb.get_rowstride() == w * 3 else 4)
+            gl.glTexImage2D(0x0DE1, 0, 0x8058, w, h, 0, fmt, 0x1401, data); gl.glGenerateMipmap(0x0DE1)
+            wrap = 0x2901 if name in ("poles", "ripple") else 0x812F
+            for k, v in ((0x2801, 0x2703), (0x2800, 0x2601), (0x2802, wrap), (0x2803, wrap if name == "ripple" else 0x812F)): gl.glTexParameteri(0x0DE1, k, v)
+            gl.glUniform1i(gl.glGetUniformLocation(prog, name.encode()), i); self.tex.append(x)
+        self.at = {k: gl.glGetUniformLocation(prog, k.encode()) for k in ("size", "look", "t")}
+
+    def draw(self, a, _):
+        if not hasattr(self, "at"): return True
+        k = a.get_scale_factor(); gl.glUseProgram(self.prog); gl.glBindVertexArray(self.vao); gl.glDisable(0x0BE2)
+        for i, x in enumerate(self.tex): gl.glActiveTexture(0x84C0 + i); gl.glBindTexture(0x0DE1, x)
+        gl.glUniform2f(self.at["size"], a.get_allocated_width() * k, a.get_allocated_height() * k); gl.glUniform2f(self.at["look"], *self.look); gl.glUniform1f(self.at["t"], self.t)
+        gl.glDrawArrays(4, 0, 3); return True
+
+    def move(self, on):
+        if on and not self.timer: self.last = time.monotonic(); self.timer = GLib.timeout_add(33, self.step)
+        elif not on and self.timer: GLib.source_remove(self.timer); self.timer = 0
+
+    def step(self):
+        now = time.monotonic(); self.t = (self.t + min(.1, now - self.last)) % 4000; self.last = now   # 4000 s is a whole number of laps for the poles
+        self.look = [a + (b - a) * .09 for a, b in zip(self.look, self.goal)]; self.area.queue_render(); return True
+
+
+class Player:
+    """The white music player: its screen shows the song, the round end holds the buttons."""
+    K, W, H, TILT = .44, 590, 210, math.radians(6)
+    SCREEN, WHEEL = (582, 44, 534, 120), (1203, 80)
+    def __init__(self, app, mon):
+        self.app, self.song, self.artist, self.on, self.pos, self.len, self.slide, self.got, self.timer = app, "", "", False, 0, 0, 0, time.monotonic(), 0
+        self.pic = cairo.ImageSurface.create_from_png(str(ART / "mp3.png"))
+        w = self.win = Gtk.Window(); L.init_for_window(w); L.set_namespace(w, "persona-mp3"); L.set_layer(w, L.Layer.BOTTOM); L.set_monitor(w, mon); L.set_exclusive_zone(w, -1)
+        for e in (L.Edge.BOTTOM, L.Edge.LEFT): L.set_anchor(w, e, True)
+        L.set_margin(w, L.Edge.BOTTOM, 6); w.set_size_request(self.W, self.H); w.set_app_paintable(True); w.set_visual(w.get_screen().get_rgba_visual()); w.set_has_tooltip(True)
+        w.add_events(Gdk.EventMask.BUTTON_PRESS_MASK); w.connect("draw", self.draw); w.connect("button-press-event", self.click); w.connect("query-tooltip", self.tip); w.show_all()
+        follow(("playerctl", "-F", "metadata", "--format", "{{status}}\t{{title}}\t{{artist}}\t{{position}}\t{{mpris:length}}"), self.news)
+
+    def news(self, data):
+        row = data.decode(errors="replace").rstrip("\n").split("\n")[-1].split("\t")
+        if len(row) < 5: self.song, self.artist, self.on, self.pos, self.len = "", "", False, 0, 0
+        else:
+            if row[1] != self.song: self.slide = 0
+            num = lambda s: int(s) / 1e6 if s.isdigit() else 0
+            self.song, self.artist, self.on, self.pos, self.len, self.got = row[1] or "Unknown song", row[2], row[0] == "Playing", num(row[3]), num(row[4]), time.monotonic()
+        self.app.settle(); self.win.queue_draw()
+
+    def place(self, c):   # from the picture's own pixels to the window
+        c.translate(0, 8); c.rotate(self.TILT); c.scale(self.K, self.K)
+
+    def spot(self, x, y):
+        y -= 8; a = -self.TILT; x, y = (x * math.cos(a) - y * math.sin(a)) / self.K, (x * math.sin(a) + y * math.cos(a)) / self.K
+        dx, dy = x - self.WHEEL[0], y - self.WHEEL[1]
+        if math.hypot(dx, dy) > 74: return None
+        return "play-pause" if abs(dx) < 24 else "previous" if dx < 0 else "next"
+
+    def click(self, _, e):
+        s = self.spot(e.x, e.y)
+        if s and e.button == 1: run("playerctl", s)
+    def tip(self, _, x, y, kb, tip):
+        s = self.spot(x, y)
+        s and tip.set_text({"play-pause": "Play or pause", "previous": "Previous song", "next": "Next song"}[s]); return bool(s)
+
+    def move(self, on):
+        on = on and self.on
+        if on and not self.timer: self.timer = GLib.timeout_add(40, self.step)
+        elif not on and self.timer: GLib.source_remove(self.timer); self.timer = 0
+    def step(self): self.slide += 1.6; self.win.queue_draw(); return True
+
+    def draw(self, _, c):
+        c.set_operator(cairo.OPERATOR_SOURCE); c.set_source_rgba(0, 0, 0, 0); c.paint(); c.set_operator(cairo.OPERATOR_OVER); self.place(c)
+        c.set_source_surface(self.pic, 0, 0); c.get_source().set_filter(cairo.FILTER_GOOD); c.paint(); ink, blue = hx("#0a1e78"), hx("#1a6aff"); x, y, w, h = self.SCREEN
+        c.save(); c.rectangle(x, y, w, h); c.clip(); title = self.song or "No music"
+        tw = T(c, title, "Archivo Bold", 46, -9999, 0, ink); lap = tw + 90; off = self.slide % lap if tw > w - 12 else 0
+        for k in ((0, 1) if tw > w - 12 else (0,)): T(c, title, "Archivo Bold", 46, x + 8 - off + k * lap, y + 47, ink)
+        T(c, self.artist or ("" if self.song else "Play something"), "Archivo", 28, x + 8, y + 84, blue)
+        if self.len:
+            p = min(1, (self.pos + (time.monotonic() - self.got if self.on else 0)) / self.len)
+            c.rectangle(x + 8, y + 101, w - 16, 7); c.set_source_rgba(*hx("#c9dcff")); c.fill(); c.rectangle(x + 8, y + 101, (w - 16) * p, 7); c.set_source_rgba(*blue); c.fill()
+        c.restore(); X, Y = self.WHEEL; c.set_source_rgba(*ink)
+        c.new_path(); c.arc(X, Y, 56, 0, 7); c.set_line_width(3); c.stroke()
+        for d in (-1, 1):
+            c.move_to(X + d * 46, Y); c.line_to(X + d * 31, Y - 9); c.line_to(X + d * 31, Y + 9); c.close_path(); c.fill()
+        if self.on: c.rectangle(X - 12, Y - 15, 8, 30); c.rectangle(X + 4, Y - 15, 8, 30); c.fill()
+        else: c.move_to(X - 10, Y - 16); c.line_to(X + 15, Y); c.line_to(X - 10, Y + 16); c.close_path(); c.fill()
+
+
+class App:
+    def __init__(self):
+        self.full, self.saving, self.wait = {}, False, 0; dsp = Gdk.Display.get_default(); self.screens = []
+        for i in range(dsp.get_n_monitors()):
+            m = dsp.get_monitor(i); g = m.get_geometry(); self.screens.append(((g.x, g.y), Window(self, m)))
+        self.player = None if STILL else Player(self, dsp.get_monitor(0))
+        if STILL: return
+        for ev in ("monitor-added", "monitor-removed"): dsp.connect(ev, lambda *_: GLib.timeout_add(700, lambda: os.execv(sys.executable, [sys.executable, *sys.argv])))
+        follow(("swaymsg", "-r", "-m", "-t", "subscribe", '["workspace","window"]'), self.soon); self.power(); self.look(); GLib.timeout_add_seconds(3, self.power)
+
+    def soon(self, _):   # bursts of window news count once
+        if not self.wait: self.wait = GLib.timeout_add(60, self.look)
+
+    def look(self):
+        """Which screens are covered: a tiled or fullscreen window always fills its workspace."""
+        self.wait = 0
+        try: tree = json.loads(ask("swaymsg", "-r", "-t", "get_tree"))
+        except ValueError: return False
+        def tiled(n): return bool(n.get("pid")) or any(tiled(k) for k in n.get("nodes", []))
+        def big(n): return n.get("pid") and n.get("fullscreen_mode") or any(big(k) for k in n.get("nodes", []) + n.get("floating_nodes", []))
+        self.full = {}
+        for o in tree.get("nodes", []):
+            ws = next((w for w in o.get("nodes", []) if w.get("name") == o.get("current_workspace")), None)
+            if ws: self.full[o["rect"]["x"], o["rect"]["y"]] = any(tiled(k) for k in ws.get("nodes", [])) or bool(big(ws))
+        self.settle(); return False
+
+    def power(self): self.saving = hud.vitals()[1] == "discharging"; self.settle(); return True
+
+    def settle(self):
+        for at, w in self.screens: w.move(not self.saving and not self.full.get(at, False))
+        if getattr(self, "player", None): self.player.move(not self.saving and not self.full.get(self.screens[0][0], False))
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, signal.SIG_DFL); app = App(); Gtk.main()

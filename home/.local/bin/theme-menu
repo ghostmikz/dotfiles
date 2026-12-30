@@ -1,0 +1,6 @@
+#!/bin/sh
+# App launcher for the current theme: its own menu if it has one, otherwise rofi
+t=$HOME/.config/themes
+layout=$(sed -n 's/^layout = //p' "$t/$(cat "$t/_state/current")/theme.conf")
+[ -x "$t/_layouts/$layout/menu" ] && exec "$t/_layouts/$layout/menu"
+exec rofi -terminal kitty -show drun

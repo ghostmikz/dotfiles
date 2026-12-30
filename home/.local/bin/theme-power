@@ -1,0 +1,7 @@
+#!/bin/sh
+# Lock, sleep, log out, restart and shut down, on the current theme's own screen
+t=$HOME/.config/themes
+l=$t/_layouts/$(sed -n 's/^layout = //p' "$t/$(cat "$t/_state/current")/theme.conf")
+[ -x "$l/pause" ] && exec "$l/pause"
+[ -x "$l/menu" ] && exec "$l/menu" system
+exec swaynag -t warning -m 'Leave?' -B 'Lock' "swaylock -f -C $HOME/.config/swaylock/config.conf" -B 'Sleep' 'systemctl suspend' -B 'Log out' 'swaymsg exit' -B 'Restart' 'systemctl reboot' -B 'Shut down' 'systemctl poweroff'

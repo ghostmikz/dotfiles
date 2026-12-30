@@ -1,0 +1,142 @@
+/* "Sharp" design — flat full-width bar, zero rounding, hairline rules,
+   block accents. Matches sway's square tiling geometry.
+   Palette comes from colors.css (mono glass).
+   Previous designs: style.css.design-bak (flat original), git of pills version gone - this replaces it */
+
+@import "colors.css";
+
+* {
+  border: none;
+  border-radius: 0;
+  font-family: JetBrainsMono Nerd Font;
+  font-size: 12px;
+  font-weight: bold;
+  min-height: 0;
+}
+
+window#waybar {
+  background: alpha(@background, 0.55);
+  border-bottom: 1px solid alpha(@on_background, 0.15);
+}
+
+tooltip {
+  background: alpha(@background, 0.95);
+  border: 1px solid alpha(@on_background, 0.15);
+}
+
+tooltip label {
+  background: transparent;
+  color: @on_background;
+}
+
+/* right-side stats: uniform, separated by hairline rules */
+#cpu,
+#memory,
+#disk,
+#battery,
+#backlight,
+#pulseaudio,
+#idle_inhibitor,
+#temperature.cpu {
+  color: @on_background;
+  padding: 0 10px;
+  border-left: 1px solid alpha(@on_background, 0.12);
+}
+
+#temperature.cpu.error {
+  color: @error;
+}
+
+#battery.warning:not(.charging),
+#battery.critical:not(.charging) {
+  color: @error;
+}
+
+#battery.charging {
+  color: @primary;
+  font-weight: 900;
+}
+
+@keyframes battery-breathe {
+  to {
+    color: alpha(@error, 0.45);
+  }
+}
+
+#battery.critical:not(.charging) {
+  animation: battery-breathe 1.2s ease-in-out infinite alternate;
+}
+
+/* workspaces: square blocks; focused = solid white block */
+#workspaces button {
+  background: transparent;
+  color: alpha(@on_background, 0.5);
+  padding: 0 9px;
+  margin: 0;
+  transition: all 0.1s linear;
+}
+
+#workspaces button:hover {
+  background: alpha(@on_background, 0.15);
+  color: @on_background;
+  box-shadow: none;
+}
+
+#workspaces button.focused {
+  background: @primary;
+  color: @on_primary;
+}
+
+@keyframes urgent-blink {
+  to {
+    background: alpha(@error, 0.5);
+  }
+}
+
+#workspaces button.urgent {
+  background: @error;
+  color: @on_primary;
+  animation: urgent-blink 1s ease-in-out infinite alternate;
+}
+
+#workspaces button.empty {
+  color: @outline;
+}
+
+/* window title: dimmed, separated from workspaces by a rule */
+#window {
+  color: alpha(@on_background, 0.7);
+  padding: 0 12px;
+  border-left: 1px solid alpha(@on_background, 0.12);
+}
+
+window#waybar.empty #window {
+  border-left: none;
+  padding: 0;
+}
+
+/* clock: clean center, no box */
+#clock {
+  color: @on_background;
+  padding: 0 14px;
+  transition: background 0.1s linear;
+}
+
+#clock:hover,
+#idle_inhibitor:hover,
+#pulseaudio:hover,
+#backlight:hover,
+#tray:hover {
+  background: alpha(@on_background, 0.12);
+}
+
+#tray {
+  padding: 0 10px;
+  border-left: 1px solid alpha(@on_background, 0.12);
+}
+
+#tray menu {
+  color: @on_background;
+  background: alpha(@background, 0.95);
+  border: 1px solid alpha(@on_background, 0.15);
+}

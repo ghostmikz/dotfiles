@@ -1,0 +1,8 @@
+#!/bin/sh
+# Minecraft launch wrapper: MangoHud overlay + Mesa threaded GL dispatch.
+# gamemode (performance power profile + renice) is applied per-game by
+# Prism's WrapperCommand=gamemoderun, not here.
+# Revert: delete this file and launch the AppImage directly.
+export MANGOHUD=1
+export mesa_glthread=true
+exec "$HOME/Downloads/PrismLauncher-Linux-x86_64.AppImage" "$@"

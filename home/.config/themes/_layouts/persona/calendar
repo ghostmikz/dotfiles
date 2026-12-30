@@ -1,0 +1,105 @@
+#!/usr/bin/python3
+"""Persona 3's day-change screen as a calendar. Arrows or scroll to move, Home for today, Esc or a click to close.
+
+Layout after Yujon Pradhananga's Persona-Quickshell (MIT).
+"""
+import datetime as D, fcntl, importlib.machinery, math, os, signal, sys, time
+from pathlib import Path
+import cairo, gi
+for n, v in (("Gtk", "3.0"), ("Gdk", "3.0"), ("GtkLayerShell", "0.1")): gi.require_version(n, v)
+from gi.repository import Gdk, GLib, Gtk, GtkLayerShell as L
+sys.dont_write_bytecode = True
+hud = importlib.machinery.SourceFileLoader("hud", str(Path(__file__).resolve().parent / "hud.py")).load_module(); T, hx = hud.text, hud.hx
+clamp = lambda v: min(1, max(0, v)); out = lambda p: 1 - (1 - clamp(p)) ** 4
+NAVY, BAND, SUN, SAT = "#0b113d", "#1a4fa8", "#ff4c5e", "#5aa0ff"
+NEW = D.datetime(2000, 1, 6, 18, 14)
+
+
+class Calendar:
+    def __init__(self):
+        self.today = D.date.today(); self.pos, self.want, self.born, self.end, self.last, self.pics, self.back = -1.0, 0, None, 0, None, {}, None   # opens on yesterday and moves to today, like the game
+        w = self.win = Gtk.Window(); L.init_for_window(w); L.set_namespace(w, "persona-calendar"); L.set_layer(w, L.Layer.OVERLAY); L.set_exclusive_zone(w, -1)
+        for e in (L.Edge.TOP, L.Edge.BOTTOM, L.Edge.LEFT, L.Edge.RIGHT): L.set_anchor(w, e, True)
+        L.set_keyboard_mode(w, L.KeyboardMode.EXCLUSIVE); w.set_app_paintable(True); w.set_visual(w.get_screen().get_rgba_visual())
+        w.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.SCROLL_MASK); w.connect("draw", self.draw); w.connect("destroy", Gtk.main_quit)
+        w.connect("key-press-event", lambda _, e: self.key(Gdk.keyval_name(e.keyval))); w.connect("scroll-event", self.scroll); w.connect("button-press-event", self.click)
+        for i in range(-5, 6): self.pic(i)
+        w.show_all(); GLib.timeout_add(16, self.tick)
+
+    def day(self, i): return self.today + D.timedelta(i)
+    def key(self, k):
+        step = {"Left": -1, "Right": 1, "Up": -7, "Down": 7, "h": -1, "l": 1, "k": -7, "j": 7, "Page_Up": -28, "Page_Down": 28}.get(k)
+        if k in ("Escape", "Return", "q", "space"): self.close()
+        elif k == "Home": self.want = 0
+        elif step: self.want += step
+        return True
+    def scroll(self, _, e): self.want += {Gdk.ScrollDirection.UP: -1, Gdk.ScrollDirection.DOWN: 1}.get(e.direction, 0)
+    def click(self, _, e):   # a day goes to that day, anywhere else closes
+        W, H = self.win.get_size()
+        for i in range(round(self.pos) - 4, round(self.pos) + 5):
+            x, y = self.spot(i - self.pos, W, H)
+            if e.button == 1 and i != self.want and abs(e.x - x) < 85 and -110 < e.y - y < 85: self.want = i; return
+        self.close()
+    def close(self):
+        if not self.end: self.end = time.monotonic()
+    def tick(self):
+        now = time.monotonic(); dt = min(.05, now - (self.last or now)); self.last = now
+        if self.end and now - self.end > .45: self.win.destroy(); return False
+        if self.born and now - self.born > .62: self.pos += (self.want - self.pos) * (1 - math.exp(-9 * dt))
+        if abs(self.want - self.pos) < .002: self.pos = float(self.want)
+        state = (self.pos, self.end and now, self.born is None or (now - self.born < 1 and now))
+        if state != getattr(self, "seen", None): self.seen = state; self.win.queue_draw()
+        return True
+
+    def spot(self, d, W, H): return W * .5 + d * W * .137, H * .5 - d * H * .092
+    def pic(self, i):
+        """One day, drawn once at full size: number, weekday and moon. The line passes through (170, 130)."""
+        if i not in self.pics:
+            d = self.day(i); s = cairo.ImageSurface(cairo.FORMAT_ARGB32, 340, 260); c = cairo.Context(s); col = hx(SUN if d.weekday() == 6 else SAT if d.weekday() == 5 else "#ffffff")
+            w = T(c, str(d.day), "Archivo Black", 96, -999, 0, (0, 0, 0, 0), track=-4); x = 150 - w / 2; T(c, str(d.day), "Archivo Black", 96, x, 90, (1, 1, 1, 1), track=-4)
+            wd = d.strftime("%a").upper(); w2 = T(c, wd, "Archivo Bold", 22, x + w + 4, 42, col)
+            if d.weekday() > 4: c.rectangle(x + w + 4, 48, w2, 2.5); c.set_source_rgba(*col); c.fill()
+            age = (D.datetime.combine(d, D.time(12)) - NEW).total_seconds() / 86400 % 29.530588; hud.moon(c, 196, 192, 27, age / 29.530588, hx("#ffe700"), hx("#302c24"))
+            self.pics[i] = s
+            if len(self.pics) > 160: self.pics = {k: v for k, v in self.pics.items() if abs(k - self.pos) < 20}
+        return self.pics[i]
+
+    def ground(self, W, H):
+        s = cairo.ImageSurface(cairo.FORMAT_RGB24, W, H); c = cairo.Context(s); c.set_source_rgba(*hx(NAVY)); c.paint()
+        c.save(); c.translate(W / 2, H / 2); c.rotate(math.radians(20)); c.rectangle(-W, -H * .1, 2 * W, H * .2); c.set_source_rgba(*hx(BAND)); c.fill(); c.restore()
+        a, b = self.spot(-6, W, H), self.spot(6, W, H); c.move_to(*a); c.line_to(*b); c.set_line_width(5); c.set_source_rgba(1, 1, 1, 1); c.stroke()
+        T(c, "Esc  Close     Arrows  Move     Home  Today", "Archivo Bold", 17, W - 44, H - 38, hx("#a9c8ff"), True); return s
+
+    def draw(self, _, c):
+        W, H, now = self.win.get_allocated_width(), self.win.get_allocated_height(), time.monotonic(); self.born = self.born or now; age, gone = now - self.born, (now - self.end) if self.end else 0
+        c.set_operator(cairo.OPERATOR_SOURCE); c.set_source_rgba(0, 0, 0, 0); c.paint(); c.set_operator(cairo.OPERATOR_OVER); lean = 160
+        def sheet(p, q): a, b = -lean + (W + lean) * q, (W + lean) * p; c.new_path(); c.move_to(a + lean, 0); c.line_to(b + lean, 0); c.line_to(b, H); c.line_to(a, H); c.close_path()   # slanted, from q to p of the way across
+        for i, k in enumerate(("#7dd4fc", "#1a6aff")):
+            sheet(out((age - .06 * i) / .5), out((gone - .06 * (1 - i)) / .38) if gone else 0); c.set_source_rgba(*hx(k)); c.fill()
+        p, q = out((age - .13) / .5), out(gone / .38) if gone else 0
+        if p <= 0 or q >= 1: return
+        if not self.back or self.back.get_width() != W: self.back = self.ground(W, H)
+        if p < 1 or q > 0: sheet(p, q); c.clip()
+        c.set_source_surface(self.back, 0, 0); c.paint(); d = self.day(round(self.pos))
+        T(c, str(d.year), "Archivo Bold", 58, 44, 142, (1, 1, 1, 1), track=-1); T(c, d.strftime("%B"), "Archivo Bold", 30, 46, 178, hx("#b4c8ff")); T(c, str(d.month), "Archivo Black", 230, 236, 268, (1, 1, 1, 1), track=-10)
+        x, y = self.spot(-self.pos, W, H)   # the ring stays on today
+        if -200 < x < W + 200:
+            for r, lw in ((100, 14), (52, 9)): c.new_path(); c.arc(x, y - 58, r, 0, 7); c.set_line_width(lw); c.set_source_rgba(*hx("#6490ff", .55)); c.stroke()
+        for i in range(round(self.pos) - 5, round(self.pos) + 6):
+            o = i - self.pos; x, y = self.spot(o, W, H); near = max(0, 1 - abs(o)); z = min(1.0, .62 + .035 * o) + (1.12 - .62) * near; a = 1 if near else 1; a = max(.35, 1 - .15 * abs(o))
+            if x < -200 or x > W + 200: continue
+            c.save(); c.translate(x, y); c.scale(z, z); c.set_source_surface(self.pic(i), -150, -118); c.get_source().set_filter(cairo.FILTER_BILINEAR); c.paint_with_alpha(a); c.restore()
+
+
+def main():
+    lock = open(Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "persona-calendar.lock", "a+")
+    try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:   # already open: opening it again closes it
+        lock.seek(0); pid = lock.read().strip()
+        if pid.isdigit(): os.kill(int(pid), signal.SIGUSR1)
+        return
+    lock.truncate(0); lock.write(str(os.getpid())); lock.flush()
+    p = Calendar(); GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, lambda: p.close() or True); Gtk.main()
+
+
+if __name__ == "__main__": main()

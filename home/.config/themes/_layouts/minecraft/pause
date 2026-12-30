@@ -1,0 +1,38 @@
+#!/usr/bin/python3
+"""Power options: the Game Menu."""
+import sys, time
+from pathlib import Path
+sys.dont_write_bytecode = True; sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mc import *
+LOCK = ("swaylock", "-f", "-C", HOME / ".config/swaylock/config.conf")
+ROWS = ((("Back to Game", None),), (("Lock", LOCK), ("Sleep", ("systemctl", "suspend"))), (("Change World", (HOME / ".local/bin/theme",)), ("Sound", ("pavucontrol",))),
+        (("Restart", ("systemctl", "reboot")), ("Shut Down", ("systemctl", "poweroff"))), (("Save and Quit to Title", ("swaymsg", "exit")),))
+SURE = {"Restart", "Shut Down", "Save and Quit to Title"}
+
+
+class Pause(Screen):
+    def __init__(self): self.sel, self.sure = (0, 0), None; super().__init__("minecraft-pause")
+    def pick(self, at):
+        name, cmd = ROWS[at[0]][at[1]]
+        if name in SURE and self.sure != at: self.sure = at   # these close your apps, so ask twice
+        else: self.close((lambda: run(*cmd)) if cmd else None)
+    def key(self, name, char, mods):
+        r, i = self.sel
+        if name == "Escape": self.close()
+        elif name in ("Up", "Down"): r = (r + (1 if name == "Down" else -1)) % len(ROWS); self.sel, self.sure = (r, min(i, len(ROWS[r]) - 1)), None
+        elif name in ("Left", "Right", "Tab"): self.sel, self.sure = (r, (i + 1) % len(ROWS[r])), None
+        elif name in ("Return", "KP_Enter", "space"): self.pick(self.sel)
+        self.redraw()
+    def hover(self, what):
+        if what and what != self.sel: self.sel, self.sure = what, None
+    def click(self, what, b): self.pick(what) if what else None
+    def paint(self, c, W, H):
+        k = self.K; self.dim(c, W, H); y0 = H / 2 - 74 * k + (1 - self.p) * 20 * k; c.push_group(); text(c, "Game Menu", W / 2, y0, k, align=.5)
+        for r, row in enumerate(ROWS):
+            for i, (name, _) in enumerate(row):
+                w = 204 if len(row) == 1 else 98; x, y = W / 2 - 102 * k + i * 106 * k, y0 + (22 + 24 * r) * k
+                button(c, "Are you sure?" if self.sure == (r, i) else name, x, y, w, k, self.sel == (r, i)); self.spot(x, y, w * k, 20 * k, (r, i))
+        c.pop_group_to_source(); c.paint_with_alpha(self.p)
+
+
+only("minecraft-pause", Pause)

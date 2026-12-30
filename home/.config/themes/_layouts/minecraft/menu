@@ -1,0 +1,99 @@
+#!/usr/bin/python3
+"""App launcher: the creative inventory. Type to search, Tab for the next tab; the bottom row holds open windows."""
+import json, math, shlex, subprocess, sys, time
+from pathlib import Path
+sys.dont_write_bytecode = True; sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mc import *
+TABS = (("Search Items", "compass_16", ()), ("Internet", "ender_pearl", ("Network", "WebBrowser")), ("Games", "diamond_sword", ("Game",)), ("Media", "music_disc_cat", ("AudioVideo", "Audio", "Video", "Graphics")),
+        ("Office", "writable_book", ("Office",)), ("Tools", "diamond_pickaxe", ("Development", "Utility")), ("System", "redstone", ("System", "Settings")))
+
+
+class Inventory(Screen):
+    def __init__(self):
+        self.apps = []
+        for a in Gio.AppInfo.get_all():
+            if a.should_show():
+                cats = (a.get_categories() or "").split(";"); tab = next((t for t in (1, 2, 3, 4, 5, 6) if set(TABS[t][2]) & set(cats)), 6)
+                self.apps.append((a.get_display_name(), a, tab))
+        self.apps.sort(key=lambda a: a[0].lower()); self.tabs = [0] + [t for t in range(1, 7) if any(a[2] == t for a in self.apps)]
+        self.wins = []
+        def walk(n):
+            if n.get("pid"): self.wins.append(n)
+            for k in n.get("nodes", []) + n.get("floating_nodes", []): walk(k)
+        try: walk(json.loads(subprocess.run(["swaymsg", "-r", "-t", "get_tree"], capture_output=True, text=True).stdout))
+        except ValueError: pass
+        self.tab, self.query, self.sel, self.row, self.keys = 0, "", 0, 0, False
+        for _, a, _ in self.apps[:45]: icon(a.get_icon() or "", 16 * self.K)   # ready before the window opens
+        self.pics = [window_icon(n.get("app_id") or (n.get("window_properties") or {}).get("class") or "") for n in self.wins[:9]]; [icon(p, 16 * self.K) for p in self.pics]
+        super().__init__("minecraft-inventory")
+
+    def items(self):
+        if self.tab: return [a for a in self.apps if a[2] == self.tab]
+        q = self.query.lower(); return sorted((a for a in self.apps if q in a[0].lower()), key=lambda a: a[0].lower().find(q)) if q else self.apps
+
+    def rows(self): return max(0, math.ceil(len(self.items()) / 9) - 5)
+    def show(self, tab): self.tab, self.sel, self.row = tab, 0, 0; self.query = "" if tab else self.query; self.redraw()
+
+    def key(self, name, char, mods):
+        n = len(self.items()); step = {"Left": -1, "Right": 1, "Up": -9, "Down": 9}.get(name)
+        if name == "Escape": self.close()
+        elif name in ("Tab", "ISO_Left_Tab"): self.show(self.tabs[(self.tabs.index(self.tab) + (1 if name == "Tab" else -1)) % len(self.tabs)])
+        elif step and n:
+            if 0 <= self.sel + step < n: self.sel += step
+            self.keys = True; r = self.sel // 9; self.row = min(max(self.row, r - 4), r)
+        elif name in ("Return", "KP_Enter") and n: self.start(self.items()[self.sel][1])
+        elif name == "BackSpace": self.query = self.query[:-1]; self.show(0)
+        elif char.isprintable() and (char.strip() or self.query): self.query += char; self.keys = True; self.show(0)
+        self.redraw()
+
+    def scroll(self, d): self.row = min(self.rows(), max(0, self.row + d)); self.redraw()
+    def hover(self, what):
+        if what and what[0] == "app": self.sel, self.keys = what[1], False
+    def click(self, what, b):
+        if not what: self.close()
+        elif what[0] == "tab": self.show(what[1])
+        elif what[0] == "app": self.start(self.items()[what[1]][1])
+        elif what[0] == "win": i = self.wins[what[1]]["id"]; self.close(lambda: run("swaymsg", f"[con_id={i}] focus"))
+        elif what[0] == "pause": self.close(lambda: run(HERE / "pause"))
+
+    def start(self, app):
+        def go():
+            if app.get_boolean("Terminal"): run("kitty", *[a for a in shlex.split(app.get_commandline()) if not a.startswith("%")])
+            else: app.launch([], Gdk.Display.get_default().get_app_launch_context())
+        self.close(go)
+
+    def paint(self, c, W, H):
+        k = self.K; self.dim(c, W, H); x0, y0 = round((W - 195 * k) / 2), round((H - 136 * k) / 2 + (1 - self.p) * 60 * k); tip = None
+        c.push_group()
+        def tab(i, t, on):
+            x, y = x0 + 27 * i * k, y0 - 28 * k; blit(c, tex(f"tab_top_{'selected' if on else 'unselected'}_{min(i + 1, 7)}"), x, y, k); blit(c, tex(TABS[t][1]), x + 5 * k, y + 9 * k, k); self.spot(x, y, 26 * k, 28 * k, ("tab", t))
+        [tab(i, t, False) for i, t in enumerate(self.tabs) if t != self.tab]
+        blit(c, tex("tab_bottom_unselected_7"), x0 + 169 * k, y0 + 132 * k, k); blit(c, tex("oak_door"), x0 + 174 * k, y0 + 139 * k, k); self.spot(x0 + 169 * k, y0 + 136 * k, 26 * k, 28 * k, ("pause",))
+        self.spot(x0, y0, 195 * k, 136 * k, ("panel",)); blit(c, tex("tab_items" if self.tab else "tab_item_search"), x0, y0, k, 195, 136)
+        tab(self.tabs.index(self.tab), self.tab, True); text(c, TABS[self.tab][0], x0 + 8 * k, y0 + 6 * k, k, DARK, False)
+        if not self.tab: text(c, self.query + ("_" if int(time.monotonic() * 2) % 2 else ""), x0 + 82 * k, y0 + 6 * k, k)
+        its = self.items(); self.row = min(self.row, self.rows())
+        def slot(x, y, pic, on, what):
+            if on: blit(c, tex("slot_highlight_back"), x - 4 * k, y - 4 * k, k)
+            c.set_source_surface(pic, x, y); c.paint()
+            if on: blit(c, tex("slot_highlight_front"), x - 4 * k, y - 4 * k, k)
+            self.spot(x - k, y - k, 18 * k, 18 * k, what)
+        for j, (name, app, t) in enumerate(its[self.row * 9:self.row * 9 + 45]):
+            i = j + self.row * 9; x, y = x0 + (9 + 18 * (j % 9)) * k, y0 + (18 + 18 * (j // 9)) * k; on = i == self.sel and (self.keys or self.hot == ("app", i))
+            slot(x, y, icon(app.get_icon() or "", 16 * k), on, ("app", i))
+            if on: tip = ([(name, WHITE)] + [(s, GRAY) for s in [(app.get_description() or "")[:48]] if s] + [(TABS[t][0], BLUE)], (x0 + 10 * k, y0 + 146 * k) if self.keys else (self.mouse[0] + 12 * k, self.mouse[1] - 12 * k))
+        for i, n in enumerate(self.wins[:9]):
+            a = n.get("app_id") or (n.get("window_properties") or {}).get("class") or ""; x, y = x0 + (9 + 18 * i) * k, y0 + 112 * k; on = self.hot == ("win", i)
+            slot(x, y, icon(self.pics[i], 16 * k), on, ("win", i))
+            if on: tip = ([((n.get("name") or a)[:48], WHITE), ("Open now, click to go there", GRAY)], (self.mouse[0] + 12 * k, self.mouse[1] - 12 * k))
+        r = self.rows(); blit(c, tex("scroller" if r else "scroller_disabled"), x0 + 175 * k, y0 + (18 + (round(95 * self.row / r) if r else 0)) * k, k)
+        if self.hot and self.hot[0] in ("tab", "pause"): tip = ([(TABS[self.hot[1]][0] if self.hot[0] == "tab" else "Game Menu", WHITE)], (self.mouse[0] + 12 * k, self.mouse[1] - 12 * k))
+        if tip: tooltip(c, tip[0], *tip[1], k, W, H)
+        c.pop_group_to_source(); c.paint_with_alpha(self.p)
+
+    def moving(self):   # just the blinking cursor
+        b = int(time.monotonic() * 2); old, self.blink = getattr(self, "blink", b), b; return b != old
+
+
+HERE = Path(__file__).resolve().parent
+only("minecraft-inventory", Inventory)

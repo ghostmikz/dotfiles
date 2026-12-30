@@ -1,0 +1,181 @@
+#!/usr/bin/python3
+"""Persona bar: the lunar month as workspaces, on a water surface."""
+import ctypes, importlib.machinery, json, math, os, signal, subprocess, sys, time
+from pathlib import Path
+import cairo, gi
+for n, v in (("Gtk", "3.0"), ("Gdk", "3.0"), ("GtkLayerShell", "0.1")): gi.require_version(n, v)
+from gi.repository import Gdk, GLib, Gtk, GtkLayerShell as L
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent
+hud = importlib.machinery.SourceFileLoader("hud", str(HERE / "hud.py")).load_module(); T, hx, moon = hud.text, hud.hx, hud.moon
+WHITE = hx("#ffffff")
+HEIGHT = ZONE = 62   # windows keep clear of all of it, waves included
+TRAY = 512   # how far the tray sits from the right
+
+
+def child(*cmd, **kw):   # helpers end when the bar does
+    return subprocess.Popen(cmd, preexec_fn=lambda: ctypes.CDLL(None).prctl(1, signal.SIGTERM), stderr=subprocess.DEVNULL, **kw)
+
+
+def run(*cmd): subprocess.Popen(cmd, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=Path.home())
+def ask(*cmd): return subprocess.run(cmd, capture_output=True, text=True).stdout
+
+
+def poly(c, pts, col):
+    c.new_path(); [c.line_to(*p) for p in pts]; c.close_path(); c.set_source_rgba(*col); c.fill()
+
+
+class Data:
+    ws, vol, muted, bat, state = [], 0, False, 100, ""
+
+    def spaces(self):
+        try: tree, spaces = json.loads(ask("swaymsg", "-r", "-t", "get_tree")), json.loads(ask("swaymsg", "-r", "-t", "get_workspaces"))
+        except ValueError: return
+        apps = {}
+        def walk(n, ws):
+            if n.get("type") == "workspace": ws = apps.setdefault(n["name"], [])
+            if n.get("pid") and ws is not None:
+                ws.insert(0 if n.get("focused") else len(ws), n.get("name") or n.get("app_id") or "App")
+            for k in n.get("nodes", []) + n.get("floating_nodes", []): walk(k, ws)
+        walk(tree, None)
+        self.ws = sorted(({**w, "apps": apps.get(w["name"], [])} for w in spaces), key=lambda w: w["num"] if w["num"] >= 0 else 99)
+
+    def sound(self):
+        p = ask("wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@").split()
+        if len(p) > 1: self.vol, self.muted = round(float(p[1]) * 100), "[MUTED]" in p
+
+    def power(self): self.bat, self.state, _ = hud.vitals()
+
+
+class Bar:
+    def __init__(self, app, mon):
+        self.app, self.mon, self.hits, self.pop, self.on = app, mon, [], 0, None
+        w = self.win = Gtk.Window(); L.init_for_window(w); L.set_namespace(w, "persona-bar"); L.set_layer(w, L.Layer.TOP); L.set_monitor(w, mon)
+        for e in (L.Edge.TOP, L.Edge.LEFT, L.Edge.RIGHT): L.set_anchor(w, e, True)
+        w.set_app_paintable(True); w.set_visual(w.get_screen().get_rgba_visual()); w.set_has_tooltip(True)
+        w.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.SCROLL_MASK)
+        self.front, self.flat = None, False   # text and moons, kept between waves
+        w.connect("draw", self.draw); w.connect("button-press-event", self.click); w.connect("scroll-event", self.scroll); w.connect("query-tooltip", self.tip)
+        self.fit(); w.show_all()
+
+    def fit(self):
+        self.win.set_size_request(-1, HEIGHT); L.set_exclusive_zone(self.win, ZONE)
+
+    # ---- pointer
+    def at(self, x, y): return next((h for h in self.hits if h[0] <= x < h[2] and h[1] <= y < h[3]), None)
+    def click(self, _, e):
+        h = self.at(e.x, e.y)
+        if h and h[4]: h[4](e.button)
+    def scroll(self, _, e):
+        h, d = self.at(e.x, e.y), {Gdk.ScrollDirection.UP: 1, Gdk.ScrollDirection.DOWN: -1}.get(e.direction, 0)
+        if h and h[5] and d: h[5](d)
+    def tip(self, _, x, y, kb, tip):
+        h = self.at(x, y)
+        if h and h[6]: tip.set_text(h[6]); return True
+        return False
+
+    def hit(self, x0, y0, x1, y1, click=None, scroll=None, tip=""): self.hits.append((x0, y0, x1, y1, click, scroll, tip))
+    def go(self, name): return lambda b: run("swaymsg", "workspace", "--no-auto-back-and-forth", str(name))
+    def step(self, d): run("swaymsg", "workspace", "prev_on_output" if d > 0 else "next_on_output")
+    def vol(self, b): run("pavucontrol") if b == 3 else run("wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle")
+    def louder(self, d): run("wpctl", "set-volume", "-l", "1", "@DEFAULT_AUDIO_SINK@", "5%+" if d > 0 else "5%-")
+    def clock(self, b): run(str(Path.home() / ".local/bin/theme-menu"))
+
+    # ---- drawing
+    def draw(self, _, c):
+        W, d = self.win.get_allocated_width(), time.localtime()
+        c.set_operator(cairo.OPERATOR_SOURCE); c.set_source_rgba(0, 0, 0, 0); c.paint(); c.set_operator(cairo.OPERATOR_OVER)
+        mine = [w for w in self.app.data.ws if w["output"] == self.mon.sway] or self.app.data.ws
+        on = next((w["name"] for w in mine if w["visible"]), None)
+        if on != self.on: self.on, self.pop = on, time.monotonic()
+        p = min(1, (time.monotonic() - self.pop) / .28); q = p - 1; self.grow = q * q * (2.9 * q + 1.9) + 1   # a small overshoot
+        self.water(c, W)
+        if p < 1 or not self.flat or not self.front or self.front.get_width() != W:   # something changed: draw the rest again
+            self.hits = []; self.front = cairo.ImageSurface(cairo.FORMAT_ARGB32, W, HEIGHT); self.moons(cairo.Context(self.front), W, d, mine); self.flat = p >= 1
+        c.set_source_surface(self.front, 0, 0); c.paint()
+        g = self.win.get_window(); r = cairo.Region([cairo.RectangleInt(int(a), int(b), int(x - a), int(y - b)) for a, b, x, y, *_ in self.hits])
+        if g: g.input_shape_combine_region(r, 0, 0)
+        if p < 1: GLib.timeout_add(14, lambda: self.win.queue_draw())
+
+    def label(self, w): return f"Workspace {w['name']}" + "".join(f"\n{t}" for t in w["apps"][:8])
+
+    def water(self, c, W):
+        t = self.app.drift
+        def surf(x, base, a, ph): return base + a * math.sin(ph + t + x / 95) + 2 * math.sin(x / 37 + ph - t * 1.6)
+        for base, a, ph, col in ((56, 4, 0, hx("#0a1e96", .75)), (52, 4, 2, hx("#0a28dc", .85)), (46, 3, 4, hx("#050f50", .96))):
+            c.new_path(); c.move_to(0, 0); [c.line_to(x, surf(x, base, a, ph)) for x in range(0, W + 16, 16)]; c.line_to(W, 0); c.close_path(); c.set_source_rgba(*col); c.fill()
+        c.set_line_width(2); c.set_source_rgba(*hx("#7ff0ff", .9)); [c.line_to(x, surf(x, 46, 3, 4)) for x in range(0, W + 16, 16)]; c.stroke()
+
+    def moons(self, c, W, d, ws):
+        have = {w["num"]: w for w in ws}; row = list(range(1, 11)) + sorted(n for n in have if n > 10)
+        at = next((i for i, n in enumerate(row) if n in have and have[n]["visible"]), 0)
+        for i, n in enumerate(row):
+            x, w = W / 2 + (i - (len(row) - 1) / 2) * 58 + 14 * ((i > at) - (i < at)), have.get(n)
+            self.hit(x - 29, 0, x + 29, 54, self.go(n), self.step, self.label(w) if w else f"Workspace {n}, empty")
+            if w and w["visible"]: big = (x, n); continue
+            col = "#ff5a6e" if w and w["urgent"] else "#eef8ff" if w and w["apps"] else "#4560c0"
+            moon(c, x, 25, 13, min(.93, max(.07, i / 10)), hx(col), hx("#3a6ae6" if w and w["apps"] else "#16287c"))
+        if any(w["visible"] for w in ws) and "big" in locals():
+            x, n = big; r = 14 + 10 * self.grow; y = 25 + 3 * self.grow
+            c.new_path(); g = cairo.RadialGradient(x, y, r - 3, x, y, r + 10); g.add_color_stop_rgba(0, 1, .92, .3, .7); g.add_color_stop_rgba(1, 1, .92, .3, 0); c.set_source(g); c.arc(x, y, r + 10, 0, 7); c.fill()
+            moon(c, x, y, r, .5, hx("#fff04a"), hx("#fff04a")); w = T(c, str(n), "Anton Italic", 27, -999, 0, (0, 0, 0, 0)); T(c, str(n), "Anton Italic", 27, x - w / 2 - 1, y + 11, hx("#050f50"))
+        w = T(c, f"{d.tm_mon}/{d.tm_mday}", "Anton", 36, 26, 38, WHITE); w2 = T(c, f"{time.strftime('%a', d)}, {hud.daypart(d.tm_hour)}", "Archivo Bold", 16, 40 + w, 34, hx("#28f0ff"))
+        self.hit(0, 0, 50 + w + w2, 48, lambda b: run(str(HERE / "calendar")), None, self.when(d) + "\nClick for the calendar")
+        w = T(c, f"{d.tm_hour:02}:{d.tm_min:02}", "Anton", 36, W - 26, 38, WHITE, True); self.hit(W - w - 44, 0, W, 48, self.clock, None, "Click for the menu")
+        D = self.app.data
+        for lab, v, x, col, click, scr, tip in (("BATTERY", D.bat, W - w - 330, "#ff5a6e" if D.bat <= 20 else "#3cf0ff", None, None, f"Battery {D.bat}%, {D.state}"),
+                                                ("VOLUME", D.vol, W - w - 185, "#5f7fd8" if D.muted else "#ffffff", self.vol, self.louder, self.sound())):
+            T(c, lab, "Archivo Bold", 12, x, 25, hx("#a9c8ff")); T(c, "OFF" if lab == "VOLUME" and D.muted else str(v), "Anton", 21, x + 112, 27, WHITE, True)
+            for full, k in ((1, "#000820"), (min(1, v / 100), col)): poly(c, ((x, 32), (x + 112 * full, 32), (x + 112 * full - 4, 38), (x - 4, 38)), hx(k))
+            self.hit(x - 8, 0, x + 122, 48, click, scr, tip)
+
+    def when(self, d):
+        left = round((14.765 - hud.moon_age()) % 29.530588)
+        return time.strftime("%A %-d %B %Y", d) + ("\nFull moon tonight" if left in (0, 30) else f"\nFull moon in {left} days")
+    def sound(self): return f"Volume {self.app.data.vol}%{', muted' if self.app.data.muted else ''}\nScroll to change, click to mute, right click for settings"
+
+
+class App:
+    def __init__(self):
+        self.data, self.drift, self.wait = Data(), 0, set(); self.data.spaces(); self.data.sound(); self.data.power()
+        dsp = Gdk.Display.get_default(); names = json.loads(ask("swaymsg", "-r", "-t", "get_outputs") or "[]"); self.bars = []
+        for i in range(dsp.get_n_monitors()):
+            m = dsp.get_monitor(i); g = m.get_geometry(); m.sway = next((o["name"] for o in names if o.get("active") and (o["rect"]["x"], o["rect"]["y"]) == (g.x, g.y)), "")
+            self.bars.append(Bar(self, m))
+        for ev in ("monitor-added", "monitor-removed"): dsp.connect(ev, lambda *_: GLib.timeout_add(600, lambda: os.execv(sys.executable, [sys.executable, *sys.argv])))
+        self.watch(("swaymsg", "-r", "-m", "-t", "subscribe", '["workspace","window"]'), self.data.spaces)
+        self.watch(("pactl", "subscribe"), self.data.sound, b"sink")
+        GLib.timeout_add_seconds(1, self.second); GLib.timeout_add(400, self.icons); child(str(HERE / "train")); self.minute = None; GLib.timeout_add(100, self.flow)
+
+    def watch(self, cmd, fn, only=b""):
+        pipe = child(*cmd, stdout=subprocess.PIPE).stdout; os.set_blocking(pipe.fileno(), False)
+        def ready(_, cond):
+            data = pipe.read() or b""
+            if not data and cond & GLib.IOCondition.HUP: return False
+            if only in data and fn not in self.wait: self.wait.add(fn); GLib.timeout_add(15, lambda: (self.wait.discard(fn), fn(), self.paint()) and False)   # bursts count once
+            return True
+        GLib.io_add_watch(pipe, GLib.PRIORITY_DEFAULT, GLib.IOCondition.IN | GLib.IOCondition.HUP, ready)
+
+    def paint(self, flat=False):
+        for b in self.bars: b.flat = b.flat and flat; b.win.queue_draw()
+
+    def second(self):
+        m = int(time.time() // 60); old = (self.data.bat, self.data.state); self.data.power()
+        if m != self.minute or old != (self.data.bat, self.data.state): self.minute = m; self.paint()
+        return True
+
+    def flow(self):   # the water moves while plugged in, and rests on battery
+        if self.data.state != "discharging": self.drift += .07; self.paint(True)   # only the water moved
+        return True
+
+    def icons(self):   # waybar supplies just the tray, placed between the parts
+        W = self.bars[0].mon.get_geometry().width
+        cfg = {"layer": "top", "position": "top", "height": 48, "exclusive": False, "margin-top": -ZONE, "margin-left": W - TRAY - 150, "margin-right": TRAY, "modules-right": ["tray"], "tray": {"icon-size": 18, "spacing": 12}}
+        run_dir = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")); (run_dir / "persona-tray.json").write_text(json.dumps(cfg))
+        (run_dir / "persona-tray.css").write_text("* { border: none; min-height: 0; } window#waybar { background: transparent; } #tray { -gtk-icon-shadow: 0 0 3px #0a1450; } #tray menu { color: white; background: #0a1450; }")
+        self.tray = child("waybar", "-c", str(run_dir / "persona-tray.json"), "-s", str(run_dir / "persona-tray.css"), stdout=subprocess.DEVNULL)
+        return False
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, signal.SIG_DFL); app = App(); Gtk.main()

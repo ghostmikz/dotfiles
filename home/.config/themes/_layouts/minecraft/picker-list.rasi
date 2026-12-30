@@ -1,0 +1,1 @@
+window { background-image: none; background-color: #c6c6c6; border: 4px; border-color: #373737; } listview { columns: 1; lines: 8; } element { padding: 14px; children: [ "element-text" ]; }
