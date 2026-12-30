@@ -55,7 +55,7 @@ class Bar:
         w.set_app_paintable(True); w.set_visual(w.get_screen().get_rgba_visual()); w.set_has_tooltip(True)
         w.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.SCROLL_MASK)
         self.front, self.flat = None, False   # text and moons, kept between waves
-        w.connect("draw", self.draw); w.connect("button-press-event", self.click); w.connect("scroll-event", self.scroll); w.connect("query-tooltip", self.tip)
+        w.connect("draw", self.draw); w.connect("button-press-event", lambda *a: self.click(*a) or True); w.connect("scroll-event", lambda *a: self.scroll(*a) or True); w.connect("query-tooltip", self.tip)
         self.fit(); w.show_all()
 
     def fit(self):
@@ -75,7 +75,7 @@ class Bar:
         return False
 
     def hit(self, x0, y0, x1, y1, click=None, scroll=None, tip=""): self.hits.append((x0, y0, x1, y1, click, scroll, tip))
-    def go(self, name): return lambda b: run("swaymsg", "workspace", "--no-auto-back-and-forth", str(name))
+    def go(self, name): return lambda b: run("swaymsg", "--", "workspace", "--no-auto-back-and-forth", str(name))
     def step(self, d): run("swaymsg", "workspace", "prev_on_output" if d > 0 else "next_on_output")
     def vol(self, b): run("pavucontrol") if b == 3 else run("wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle")
     def louder(self, d): run("wpctl", "set-volume", "-l", "1", "@DEFAULT_AUDIO_SINK@", "5%+" if d > 0 else "5%-")

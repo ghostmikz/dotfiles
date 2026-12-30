@@ -129,7 +129,7 @@ class Player:
         w = self.win = Gtk.Window(); L.init_for_window(w); L.set_namespace(w, "persona-mp3"); L.set_layer(w, L.Layer.BOTTOM); L.set_monitor(w, mon); L.set_exclusive_zone(w, -1)
         for e in (L.Edge.BOTTOM, L.Edge.LEFT): L.set_anchor(w, e, True)
         L.set_margin(w, L.Edge.BOTTOM, 6); w.set_size_request(self.W, self.H); w.set_app_paintable(True); w.set_visual(w.get_screen().get_rgba_visual()); w.set_has_tooltip(True)
-        w.add_events(Gdk.EventMask.BUTTON_PRESS_MASK); w.connect("draw", self.draw); w.connect("button-press-event", self.click); w.connect("query-tooltip", self.tip); w.show_all()
+        w.add_events(Gdk.EventMask.BUTTON_PRESS_MASK); w.connect("draw", self.draw); w.connect("button-press-event", lambda *a: self.click(*a) or True); w.connect("query-tooltip", self.tip); w.show_all()
         follow(("playerctl", "-F", "metadata", "--format", "{{status}}\t{{title}}\t{{artist}}\t{{position}}\t{{mpris:length}}"), self.news)
 
     def news(self, data):

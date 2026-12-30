@@ -22,7 +22,7 @@ class Calendar:
         for e in (L.Edge.TOP, L.Edge.BOTTOM, L.Edge.LEFT, L.Edge.RIGHT): L.set_anchor(w, e, True)
         L.set_keyboard_mode(w, L.KeyboardMode.EXCLUSIVE); w.set_app_paintable(True); w.set_visual(w.get_screen().get_rgba_visual())
         w.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.SCROLL_MASK); w.connect("draw", self.draw); w.connect("destroy", Gtk.main_quit)
-        w.connect("key-press-event", lambda _, e: self.key(Gdk.keyval_name(e.keyval))); w.connect("scroll-event", self.scroll); w.connect("button-press-event", self.click)
+        w.connect("key-press-event", lambda _, e: self.key(Gdk.keyval_name(e.keyval))); w.connect("scroll-event", lambda *a: self.scroll(*a) or True); w.connect("button-press-event", lambda *a: self.click(*a) or True)
         for i in range(-5, 6): self.pic(i)
         w.show_all(); GLib.timeout_add(16, self.tick)
 

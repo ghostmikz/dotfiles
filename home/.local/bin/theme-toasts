@@ -222,7 +222,7 @@ class Server:
             GtkLayerShell.set_anchor(w, e, True); GtkLayerShell.set_margin(w, e, m)
         w.set_app_paintable(True); w.set_visual(w.get_screen().get_rgba_visual()); w.set_size_request(WIDTH, 10)
         a = self.area = Gtk.DrawingArea(); a.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
-        a.connect("draw", self.draw); a.connect("button-press-event", self.click); w.add(a)
+        a.connect("draw", self.draw); a.connect("button-press-event", lambda *e: self.click(*e) or True); w.add(a)
         Gio.bus_own_name(Gio.BusType.SESSION, "org.freedesktop.Notifications", Gio.BusNameOwnerFlags.REPLACE,
                          self.on_bus, None, lambda *_: Gtk.main_quit())
 

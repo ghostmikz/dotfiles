@@ -88,9 +88,9 @@ class Screen:
         for e in (L.Edge.TOP, L.Edge.BOTTOM, L.Edge.LEFT, L.Edge.RIGHT): L.set_anchor(w, e, True)
         L.set_keyboard_mode(w, L.KeyboardMode.EXCLUSIVE); w.set_app_paintable(True); w.set_visual(w.get_screen().get_rgba_visual())
         w.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.SCROLL_MASK)
-        w.connect("draw", self._draw); w.connect("motion-notify-event", self._move); w.connect("button-press-event", self._press)
+        w.connect("draw", self._draw); w.connect("motion-notify-event", self._move); w.connect("button-press-event", lambda *a: self._press(*a) or True)
         w.connect("key-press-event", lambda _, e: self.key(Gdk.keyval_name(e.keyval), chr(Gdk.keyval_to_unicode(e.keyval) or 0), e.state) or True)
-        w.connect("scroll-event", lambda _, e: self.scroll({Gdk.ScrollDirection.UP: -1, Gdk.ScrollDirection.DOWN: 1}.get(e.direction, 0)))
+        w.connect("scroll-event", lambda _, e: self.scroll({Gdk.ScrollDirection.UP: -1, Gdk.ScrollDirection.DOWN: 1}.get(e.direction, 0)) or True)
         w.show_all(); GLib.timeout_add(14, self._tick)
 
     def key(self, name, char, mods): self.close() if name == "Escape" else None

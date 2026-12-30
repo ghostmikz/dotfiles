@@ -60,8 +60,8 @@ class Picker:
         self.shade = layer("persona-shade", self.dim); self.shade.show_all(); w = self.win = layer("persona-cards", self.draw)
         L.set_keyboard_mode(w, L.KeyboardMode.EXCLUSIVE)
         w.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.SCROLL_MASK)
-        w.connect("key-press-event", self.key); w.connect("motion-notify-event", self.hover); w.connect("button-press-event", self.click)
-        w.connect("scroll-event", lambda _, e: self.move({Gdk.ScrollDirection.UP: -1, Gdk.ScrollDirection.DOWN: 1}.get(e.direction, 0)))
+        w.connect("key-press-event", self.key); w.connect("motion-notify-event", self.hover); w.connect("button-press-event", lambda *a: self.click(*a) or True)
+        w.connect("scroll-event", lambda _, e: self.move({Gdk.ScrollDirection.UP: -1, Gdk.ScrollDirection.DOWN: 1}.get(e.direction, 0)) or True)
         w.show_all(); GLib.timeout_add(14, self.tick)
 
     def move(self, d):

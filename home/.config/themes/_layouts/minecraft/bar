@@ -48,7 +48,7 @@ class Bar:
         for e in (L.Edge.BOTTOM, L.Edge.LEFT, L.Edge.RIGHT): L.set_anchor(w, e, True)
         L.set_exclusive_zone(w, ZONE); w.set_size_request(-1, HEIGHT); w.set_app_paintable(True); w.set_visual(w.get_screen().get_rgba_visual())
         w.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.SCROLL_MASK | Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK); self.mouse = None
-        w.connect("draw", self.draw); w.connect("button-press-event", self.click); w.connect("scroll-event", self.scroll)
+        w.connect("draw", self.draw); w.connect("button-press-event", lambda *a: self.click(*a) or True); w.connect("scroll-event", lambda *a: self.scroll(*a) or True)
         w.connect("motion-notify-event", lambda _, e: self.point((e.x, e.y))); w.connect("leave-notify-event", lambda *_: self.point(None)); w.show_all()
 
     def point(self, at): self.mouse = at; self.win.queue_draw()
@@ -79,7 +79,7 @@ class Bar:
                 a = min(1, (now - self.app.fresh.get((i + 1, w["wins"][0][0]), 0)) / .25); q = 1 + .35 * math.sin(math.pi * a)   # new items squash as they land
                 p = icon(self.app.icon(w["wins"][0][0]), 16 * K, 24); c.save(); c.translate(x + 8 * K, y0 + 20 * K); c.scale(1 / q ** .5, q); c.set_source_surface(p, -8 * K, -16 * K); c.get_source().set_filter(cairo.FILTER_NEAREST); c.paint(); c.restore()
                 if len(w["wins"]) > 1: text(c, str(len(w["wins"])), x + 17 * K, y0 + 13 * K, K, align=1)
-            self.hit(x0 + (1 + 20 * i) * K, y0, 20 * K, 24 * K, lambda b, n=i + 1: run("swaymsg", "workspace", "--no-auto-back-and-forth", "number", str(n)), lambda s: run("swaymsg", "workspace", "prev_on_output" if s > 0 else "next_on_output"),
+            self.hit(x0 + (1 + 20 * i) * K, y0, 20 * K, 24 * K, lambda b, n=i + 1: run("swaymsg", "--", "workspace", "--no-auto-back-and-forth", "number", str(n)), lambda s: run("swaymsg", "workspace", "prev_on_output" if s > 0 else "next_on_output"),
                      [(f"Workspace {i + 1}", WHITE)] + ([(t[:60] or a, GRAY) for a, t in w["wins"][:5]] if w and w["wins"] else [("Empty", GRAY)]))
         if cur and 1 <= cur["num"] <= 9: blit(c, tex("hotbar_selection"), x0 + (20 * (cur["num"] - 1) - 1) * K, y0, K)
         # experience bar: volume, with the level on top of it
