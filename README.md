@@ -10,21 +10,36 @@ My Fedora 44 + SwayFX setup. It has three themes, and one command changes everyt
 
 ### Persona 3
 
-![Persona desktop](screenshots/persona-desktop.jpg)
+![Desktop](screenshots/persona3-desktop.jpg)
 
 | | |
 | --- | --- |
-| ![Terminal](screenshots/persona-terminal.jpg) | ![App menu](screenshots/persona-menu.jpg) |
-| ![Theme picker](screenshots/persona-themes.jpg) | ![System menu](screenshots/persona-power.jpg) |
+| ![Terminal, cava and cmatrix](screenshots/persona3-terminal.jpg)<br>Terminal, cava and cmatrix | ![Menu](screenshots/persona3-menu.jpg)<br>Menu |
+| ![Apps](screenshots/persona3-apps.jpg)<br>Apps | ![Stats](screenshots/persona3-stats.jpg)<br>Stats |
+| ![System](screenshots/persona3-power.jpg)<br>System | ![Theme changer](screenshots/persona3-themes.jpg)<br>Theme changer |
+
+![Calendar](screenshots/persona3-calendar.jpg)
+
+### Persona 5
+
+![Desktop](screenshots/persona5-desktop.jpg)
+
+| | |
+| --- | --- |
+| ![Terminal, cava and cmatrix](screenshots/persona5-terminal.jpg)<br>Terminal, cava and cmatrix | ![Menu](screenshots/persona5-menu.jpg)<br>Menu |
+| ![Apps](screenshots/persona5-apps.jpg)<br>Apps | ![Stats](screenshots/persona5-stats.jpg)<br>Stats |
+| ![System](screenshots/persona5-power.jpg)<br>System | ![Theme changer](screenshots/persona5-themes.jpg)<br>Theme changer |
+
+![Calendar](screenshots/persona5-calendar.jpg)
 
 ### Minecraft
 
-![Minecraft desktop](screenshots/minecraft-desktop.jpg)
+![Desktop](screenshots/minecraft-desktop.jpg)
 
 | | |
 | --- | --- |
-| ![Terminal](screenshots/minecraft-terminal.jpg) | ![App menu](screenshots/minecraft-menu.jpg) |
-| ![Theme picker](screenshots/minecraft-themes.jpg) | ![Game Menu](screenshots/minecraft-power.jpg) |
+| ![Terminal, cava and cmatrix](screenshots/minecraft-terminal.jpg)<br>Terminal, cava and cmatrix | ![App menu](screenshots/minecraft-menu.jpg)<br>App menu |
+| ![Game Menu](screenshots/minecraft-power.jpg)<br>Game Menu | ![Theme changer](screenshots/minecraft-themes.jpg)<br>Theme changer |
 
 ## Keys
 
