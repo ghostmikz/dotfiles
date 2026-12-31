@@ -4,7 +4,7 @@
 theme                      pick a theme
 theme list                 list themes (* = current)
 theme set NAME             switch to a theme
-theme add NAME IMAGE [sharp|minecraft|persona]   make a theme from a wallpaper
+theme add NAME IMAGE [sharp|minecraft|persona|persona5]   make a theme from a wallpaper
 theme edit NAME            open a theme's colors in VS Code
 theme remove NAME          move a theme to the trash
 """
@@ -242,6 +242,32 @@ def set_wallpaper(img):
     return drop
 
 
+def cava_cmatrix(t):
+    """Give cava and cmatrix the theme's colors, also while they run.
+
+    A theme can choose its own: cava = #111111, #222222, #333333 (bottom to top) and cmatrix = red
+    """
+    part = lambda h: [int(h[i:i + 2], 16) for i in (1, 3, 5)]
+    main = t["primary"] if max(part(t["primary"])) - min(part(t["primary"])) > 60 else t["secondary"]   # white is no color
+    fade = [x.strip() for x in t["cava"].split(",")] if t.get("cava") else ["#%02x%02x%02x" % tuple(round(v * .5) for v in part(main)), main, t["foreground"]]
+    conf = CFG / "cava/config"
+    if conf.exists():   # only the colors; everything else in the file stays yours
+        lines = ["gradient = 1", f"gradient_count = {len(fade)}"] + [f"gradient_color_{i} = '{c}'" for i, c in enumerate(fade, 1)]
+        def swap(m):
+            keep = re.sub(r"(?m)^[ \t]*(foreground|gradient\w*)[ \t]*=.*\n", "", m[2])
+            return m[1] + "\n".join(lines) + "\n" + keep
+        conf.write_text(re.sub(r"(?ms)^(\[color\][^\n]*\n)(.*?)(?=^\[|\Z)", swap, conf.read_text(), count=1))
+    # cmatrix only knows the terminal's own colors, so it gets the nearest one
+    near = min(("red", 1), ("green", 2), ("yellow", 3), ("blue", 4), ("magenta", 5), ("cyan", 6),
+               key=lambda c: sum((a - b) ** 2 for a, b in zip(part(t[f"color{c[1]}"]), part(main))))[0]
+    STATE.mkdir(parents=True, exist_ok=True)
+    (STATE / "cmatrix").write_text(t.get("cmatrix", near) + "\n")
+    if LIVE:
+        me = str(os.getuid())
+        subprocess.run(["pkill", "-USR2", "-u", me, "-x", "cava"])
+        subprocess.run(["pkill", "-USR1", "-u", me, "-f", r"^/usr/bin/python3 \S*/\.local/bin/cmatrix( |$)"])
+
+
 def apply(name):
     t = load(name)
     t["lock_image"] = lock_image(name)
@@ -279,6 +305,7 @@ def apply(name):
             p.write_text(text)
     (STATE / "current").write_text(name + "\n")
     if not LIVE:
+        cava_cmatrix(t)
         return
     quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     drop_old = set_wallpaper(wallpaper(name))
@@ -294,6 +321,7 @@ def apply(name):
     subprocess.run(["swaymsg", "reload"], **quiet)
     subprocess.run(["swaymsg", f"[tiling] border {t['border_style']} {t['border']}, corner_radius {t['corner_radius']}"], **quiet)
     subprocess.run(["pkill", "-USR1", "-u", str(os.getuid()), "-x", "kitty"])
+    cava_cmatrix(t)
     end = time.monotonic() + 2.5
     time.sleep(.1)   # let the old bar go before looking for the new one
     while not bar_up() and time.monotonic() < end: time.sleep(.05)
@@ -347,7 +375,7 @@ def add(name, image, layout="sharp"):
     d = THEMES / name
     d.mkdir()
     shutil.copy2(src, d / ("wallpaper" + src.suffix.lower()))
-    (d / "theme.conf").write_text("# layout: sharp, minecraft or persona\n" + f"layout = {layout}\ngtk_theme = Orchis-Dark\n"
+    (d / "theme.conf").write_text("# layout: sharp, minecraft, persona or persona5\n" + f"layout = {layout}\ngtk_theme = Orchis-Dark\n"
                                   "icon_theme = Papirus\n" + "".join(f"{k} = {p[k]}\n" for k in COLORS))
     print(f"added {name}")
     return name

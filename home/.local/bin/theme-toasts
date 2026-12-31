@@ -2,7 +2,7 @@
 """Notification popups that change shape and motion with the desktop theme.
 
 Speaks the standard org.freedesktop.Notifications protocol, in place of dunst.
-A theme picks its style with `toast = minecraft | persona | mono` in theme.conf.
+A theme picks its style with `toast = minecraft | persona | persona5 | mono` in theme.conf.
 Left click opens, right click dismisses.
 """
 import math, re, time
@@ -175,6 +175,40 @@ class Persona:
             picture(cr, GdkPixbuf.Pixbuf.new_from_file(str(self.IMG / "new.png")), -33, -33, 66); cr.restore()
 
 
+class Persona5:
+    """A text message, as the Phantom Thieves send them: a face on a cut-out, and a black speech bubble."""
+    W, time = 460, .3
+    IMG = THEMES / "_layouts/persona5/img"
+    T, B, X = "P052 Bold 15", "P052 Bold 12", 150
+    FACES = ("mona", "ann", "ryuji", "futaba", "makoto", "yusuke")
+    TINTS = ("#ffd21f", "#ff4f9a", "#ffd21f", "#4fd06b", "#4d8dff", "#5a6cff")
+
+    def height(self, cr, n):
+        b = text(cr, n.body, self.B, None, 0, 0, self.W - self.X - 34, 3, True) if n.body else 0
+        return max(108, 22 + 24 + b + (26 if n.value is not None else 0) + 26)
+
+    def enter(self, p):
+        return (1 - p) ** 3 * (self.W + 30), 0, 1, 1
+
+    def draw(self, cr, n, w, h, t, age):
+        def shape(pts, c): cr.new_path(); [cr.line_to(*p) for p in pts]; cr.close_path(); cr.set_source_rgba(*rgba(c)); cr.fill()
+        hot, i = n.urgency == 2, n.id % len(self.FACES); k = .6 + .4 * back(min(1, age / .4)); mid = h / 2
+        cr.save(); cr.translate(52, mid); cr.scale(k, k)   # the face
+        shape(((-48, -42), (46, -48), (50, 44), (-42, 48)), "#0d0d0d"); shape(((-43, -37), (41, -43), (45, 39), (-37, 43)), "#ffffff"); shape(((-37, -31), (35, -37), (39, 33), (-31, 37)), self.TINTS[i])
+        [cr.line_to(*p) for p in ((-37, -60), (39, -60), (39, 33), (-31, 37))]; cr.close_path(); cr.clip()
+        picture(cr, GdkPixbuf.Pixbuf.new_from_file(str(self.IMG / f"face-{self.FACES[i]}.png")), -40, -46, 84); cr.restore()
+        bub = lambda g: ((122 - g, 8 - g), (w - 4 + g, 2 - g), (w - 12 + g, h - 4 + g), (134 - g, h - 12 + g), (131 - g, mid + 15 + g * .6), (105 - g * 2.2, mid + 8), (126 - g, mid - 7 - g * .6))
+        cr.save(); cr.translate(0, 0); shape(bub(0), "#0d0d0d"); shape(bub(-3), "#ffffff"); shape(bub(-7), "#d40008" if hot else "#0d0d0d"); cr.restore()
+        ink, x, y, room = (1, 1, 1, 1), self.X, 19, w - self.X - 30
+        if n.pixbuf: picture(cr, n.pixbuf, x, y, 22); x += 30
+        text(cr, n.summary, self.T, ink, x, y, room - (x - self.X) - (52 if n.value is not None else 0)); y += 26
+        if n.body: y += text(cr, n.body, self.B, rgba("#ffffff" if hot else "#dedad7"), self.X, y, room, 3, True)
+        if n.value is not None:
+            text(cr, str(n.value), "Archivo Black 18", ink, w - 78, 15, 60); y = max(y + 8, h - 42)
+            for f, c in ((1, "#3a3a44"), (n.value / 100, "#7df0ee")):
+                if f: shape(((self.X + 6, y), (self.X + 6 + (room - 6) * f, y), (self.X + (room - 6) * f, y + 11), (self.X, y + 11)), c)
+
+
 class Mono:
     """A quiet terminal line that types itself out."""
     W, time = 380, .25
@@ -204,7 +238,7 @@ class Mono:
         if n.left is not None: cr.rectangle(0, h - 2, w * n.left, 2); cr.set_source_rgba(*c); cr.fill()
 
 
-STYLES = {"minecraft": Minecraft(), "persona": Persona(), "mono": Mono()}
+STYLES = {"minecraft": Minecraft(), "persona": Persona(), "persona5": Persona5(), "mono": Mono()}
 
 
 class Toast:

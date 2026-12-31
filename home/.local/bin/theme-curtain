@@ -4,8 +4,10 @@
 theme-curtain STYLE BACKGROUND PRIMARY SECONDARY
 Closes, prints "covered", waits for a line on stdin (or 5 seconds), then opens.
 """
-import math, random, sys, time
+import math, os, random, sys, time
 from pathlib import Path
+own = Path.home() / ".config/themes/_layouts" / (sys.argv[1] if len(sys.argv) > 1 else "mono") / "curtain"
+if own.is_file(): os.execv(own, [str(own), *sys.argv[1:]])   # a layout may bring its own
 import cairo, gi
 for n, v in (("Gtk", "3.0"), ("Gdk", "3.0"), ("GtkLayerShell", "0.1"), ("Pango", "1.0"), ("PangoCairo", "1.0")): gi.require_version(n, v)
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, GtkLayerShell as L, Pango, PangoCairo

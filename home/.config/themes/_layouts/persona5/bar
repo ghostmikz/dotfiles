@@ -1,0 +1,129 @@
+#!/usr/bin/python3
+"""Persona 5 bar, after the party list in the pause menu and the date in the corner of the screen.
+
+Every workspace in use is an arrow tag; the current one opens into the pale strip and names its window. Data, clicks and the tray come from the Persona 3 bar.
+Everything still is drawn once and kept; only the row of tags is drawn while it moves.
+"""
+import math, random, signal, sys, threading, time
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent)); sys.dont_write_bytecode = True
+from p5 import *
+import dates
+p3 = borrow("bar"); p3.TRAY, p3.HERE, p3.LIVING, p3.INK, p3.HEIGHT, p3.ZONE = 512, HERE, "city", BLACK, 84, 74
+cairo, GLib = p3.cairo, p3.GLib
+TAG, STRIP, LEFT = 66, 600, 384   # a closed tag, the widest strip, and where the row starts
+ARROW = ((0, 9), (31, 2), (42, 9), (64, 25), (45, 31), (35, 47), (5, 43))   # the game's PARTY tag
+
+
+def surface(w, h): s = cairo.ImageSurface(cairo.FORMAT_ARGB32, math.ceil(w), math.ceil(h)); return s, cairo.Context(s)
+def grown(pts, e): mx, my = sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts); return [(x + e * (1 if x > mx else -1), y + e * (1 if y > my else -1)) for x, y in pts]
+
+
+class Data(p3.Data):
+    app = None
+    def spaces(self):   # asked in the background, so a moving bar never waits for the answer
+        if not self.app: return super().spaces()
+        def ask(): new = p3.Data(); new.spaces(); GLib.idle_add(lambda: (setattr(self, "ws", new.ws or self.ws), self.app.paint()) and False)
+        threading.Thread(target=ask, daemon=True).start()
+
+
+class Bar(p3.Bar):
+    def __init__(self, *a): self.kept, self.row, self.moving, self.last, self.shake = {}, {}, False, 0, 0; super().__init__(*a)
+
+    def keep(self, name, key, w, h, fn):
+        """Draw a part once, and again only when what it says changes."""
+        old = self.kept.get(name)
+        if not old or old[0] != key: s, c = surface(w, h); fn(c); old = self.kept[name] = key, s
+        return old[1]
+
+    def draw(self, _, c):
+        W, d, D = self.win.get_allocated_width(), time.localtime(), self.app.data
+        c.set_operator(cairo.OPERATOR_SOURCE); c.set_source_rgba(0, 0, 0, 0); c.paint(); c.set_operator(cairo.OPERATOR_OVER); self.right = W - 232
+        still = self.keep("still", (W, d.tm_yday, d.tm_hour, d.tm_min, D.bat, D.vol, D.muted, D.state), W, p3.HEIGHT, lambda k: self.fixed(k, W, d, D)); c.set_source_surface(still, 0, 0); c.paint()
+        self.hits = list(self.fast); self.tags(c, W)
+        g = self.win.get_window(); key = [h[:4] for h in self.hits]
+        if g and key != self.kept.get("input") and not self.moving: self.kept["input"] = key; g.input_shape_combine_region(cairo.Region([cairo.RectangleInt(int(a), int(b), int(x - a), int(y - b)) for a, b, x, y in key]), 0, 0)
+
+    # ---- the row of workspaces
+    def news(self):
+        """What the row should become; starts it moving if that is not what it is."""
+        D = self.app.data; mine = [w for w in D.ws if w["output"] == self.mon.sway] or D.ws; now = {w["num"]: w for w in mine if w["num"] > 0}
+        for n, w in now.items(): self.row.setdefault(n, dict(open=float(not self.last and w["visible"]), v=0., size=float(not self.last)))["w"] = w
+        for n, t in self.row.items(): t["to"], t["here"] = float(n in now and now[n]["visible"]), float(n in now)
+        if not self.moving and any(abs(t["open"] - t["to"]) > .002 or t["size"] != t["here"] for t in self.row.values()): self.moving = True; self.last = self.shake = time.monotonic(); self.win.add_tick_callback(self.step_row)
+        self.last = self.last or time.monotonic()
+
+    def step_row(self, *_):   # a spring, once per screen refresh
+        now = time.monotonic(); dt = min(.05, now - self.last); self.last = now; busy = False
+        for n, t in list(self.row.items()):
+            for _ in range(4): t["v"] += ((t["to"] - t["open"]) * 620 - t["v"] * 38) * dt / 4; t["open"] += t["v"] * dt / 4
+            t["size"] = min(t["here"], t["size"] + dt * 7) if t["here"] else t["size"] - dt * 9
+            if t["size"] <= 0 and not t["here"]: del self.row[n]; busy = True; continue
+            if abs(t["to"] - t["open"]) < .002 and abs(t["v"]) < .05: t["open"], t["v"] = t["to"], 0.
+            busy = busy or t["open"] != t["to"] or t["size"] != t["here"]
+        self.moving = busy or now - self.shake < .5; self.win.queue_draw_area(LEFT - 30, 0, int(self.right - 420 - LEFT), p3.HEIGHT); return self.moving
+
+    def tag(self, n, lit, hot):
+        def fn(c):
+            c.translate(10, 9); poly(c, grown(ARROW, 5), BLACK if lit else WHITE); poly(c, ARROW, PALE if lit else "#ff2a45" if hot else BLACK)
+            px = 40 if n < 10 else 31; w = cut(PAD, str(n), px, None, None); c.translate(27 - w / 2, 25); c.rotate(-.08); cut(c, str(n), px, BLACK if lit else WHITE, None)
+        return self.keep(("tag", n, lit), hot, 90, 66, fn)
+
+    def title(self, n, w, room):
+        """The strip's words: the window in front, in the type the game sets names in."""
+        say = " ".join((w["apps"][0] if w["apps"] else "Desktop").split())
+        def fn(c):
+            s = say
+            while text(PAD, s, "P052 Bold", 25, -9999, 0, hx(BLACK)) > room and len(s) > 2: s = s[:-2].rstrip(" .…") + "…"
+            globals()["name"](c, s, 25, 2, 30, BLACK)
+        return self.keep(("title", n), (say, room), room + 20, 44, fn)
+
+    def tags(self, c, W):
+        self.news(); row = sorted(self.row.items()); room = self.right - 470 - LEFT - 40; wide = max(160, min(STRIP, room - TAG * sum(t["size"] for _, t in row))); x = LEFT; now = time.monotonic(); lit = []
+        for n, t in row:
+            o, w = t["open"], t["w"]; span = TAG * t["size"] + (wide + 8) * max(0, o); lit.append((n, t, x, span)) if o > .01 else self.stick(c, n, False, w["urgent"], x, 13 + (3 if n % 2 else -2), t["size"]); self.hit(x, 0, x + span, 64, self.go(n), self.step, self.label(w)); x += span
+        for n, t, x, span in lit:
+            o = t["open"]; l, r = x + 34, x + 34 + wide * o; s = max(0, 1 - (now - self.shake) / .5) ** 2; a, b = 7 * s * math.sin(now * 23), 7 * s * math.cos(now * 19); e = min(1, o * 3)
+            poly(c, ((l - 34, 58 + a), (l + 46, 5 - b), (r + 30, 1 + a), (r + 4, 63 + b)), CYAN); poly(c, ((l - 6, 4 + b), (r + 8, 8 - a), (r + 33, 54 + b), (l + 26, 61 - a)), "#ff0029")
+            shape = ((l - 6, 14), (r - 6, 9), (r + 14, 28), (r - 2, 53), (l - 6, 51)); poly(c, shape, PALE)
+            if o > .15: c.save(); poly(c, shape); c.clip(); c.set_source_surface(self.title(n, t["w"], round(wide - 100)), l + 60, 11); c.paint_with_alpha(min(1, (o - .15) * 2)); c.restore()
+            self.stick(c, n, True, False, x, 6, 1 + .24 * e)
+
+    def stick(self, c, n, lit, hot, x, y, z):
+        if z > 0: c.save(); c.translate(x - 10, y); c.translate(0, 26); c.scale(z, z); c.translate(0, -26); c.set_source_surface(self.tag(n, lit, hot), 0, -5); c.paint(); c.restore()
+
+    # ---- what stays put
+    def fixed(self, c, W, d, D):
+        self.hits = []; r = self.right
+        edge = ((LEFT - 40, -20), (LEFT - 62, 57), (LEFT + 250, 61), (LEFT + 253, 54), (r - 470, 52), (r - 466, 60), (r - 160, 58), (r - 157, 66), (r - 14, 64), (r + 12, -20))   # the panel, cut in steps
+        poly(c, [(x + (-7 if x < LEFT else 8 if x > r - 60 else 0), y + 6) for x, y in edge], WHITE); poly(c, edge, BLACK)
+        # the date, as in the corner of the screen while you walk about
+        ink = dates.SUN if d.tm_wday == 6 else dates.SAT if d.tm_wday == 5 else BLACK; wd = dates.WEEK[d.tm_wday]; at = 12; parts = []
+        for n, h, y, lap in ((f"m{d.tm_mon}", 72, 2, 13), (str(d.tm_mday), 72, 4, 0)): m = dates.masks(n); k = h / m[0].get_height(); parts.append((m, at, y, k, 0)); at += m[0].get_width() * k - lap
+        m = dates.masks(wd); k = min(.3, 150 / m[0].get_width()); parts.append((m, at - 10, 16 - m[0].get_height() * k / 2 + 5, k, -dates.INFO[wd]["turn"] - 6))
+        def put(p, i, col):
+            m, x, y, k, turn = p; c.save(); c.translate(x, y)
+            if turn: a, b = m[0].get_width() * k / 2, m[0].get_height() * k / 2; c.translate(a, b); c.rotate(math.radians(turn)); c.translate(-a, -b)
+            c.scale(k, k); c.set_source_rgba(*hx(col)); c.mask_surface(m[i], 0, 0); c.restore()
+        [put(p, 0, BLACK) for p in parts]; [put(p, 1, WHITE) for p in parts]; put(parts[0], 2, BLACK); put(parts[1], 2, ink); put(parts[2], 2, ink)
+        say = hud.daypart(d.tm_hour).replace("Dark Hour", "Midnight"); c.save(); c.translate(at + 8, 71); c.rotate(-.05); caption(c, say, 23, 0, 0, False); c.restore()
+        self.hit(0, 0, LEFT - 64, 70, lambda b: p3.run(str(HERE / "calendar")), None, time.strftime("%A %-d %B %Y", d) + "\nClick for the calendar")
+        # battery and volume, as HP and SP
+        for lab, v, x, col, click, scr, tip in (("BAT", D.bat, r - 260, "#ff2a45" if D.bat <= 20 else "#7df0dc", None, None, f"Battery {D.bat}%, {D.state}"),
+                                                ("VOL", D.vol, r - 134, "#8a8a8a" if D.muted else "#ff74f0", self.vol, self.louder, self.sound())):
+            c.save(); c.translate(x, 0); c.rotate(-.025); text(c, lab, "Archivo Black Italic", 17, 0, 35, hx(WHITE)); text(c, "OFF" if lab == "VOL" and D.muted else str(v), "Archivo Black Italic", 33, 108, 35, hx(col), True)
+            for full, k in ((1, "#34343c"), (min(1, v / 100), col)): poly(c, ((0, 41), (110 * full, 41), (110 * full - 4, 49), (-4, 49)), k)
+            c.restore(); self.hit(x - 8, 0, x + 118, 62, click, scr, tip)
+        # the clock: two cards, like the days left on a mission
+        for s, x, y, turn in ((f"{d.tm_hour:02}", W - 206, 34, -.07), (f"{d.tm_min:02}", W - 104, 38, .045)):
+            w = cut(PAD, s, 62, None, None); c.save(); c.translate(x + 47, y); c.rotate(turn); card = ((-48, -31), (47, -34), (49, 30), (-46, 33)); poly(c, grown(card, 6), BLACK); poly(c, card, WHITE); c.translate(-w / 2, 0); cut(c, s, 62, BLACK, None); c.restore()
+        self.hit(W - 214, 0, W, 72, self.clock, None, "Click for the menu"); self.fast, self.hits = self.hits, []
+
+
+class App(p3.App):
+    def __init__(self): super().__init__(); self.data.app = self
+    def flow(self): return False   # there is no water here
+
+
+p3.Data, p3.Bar = Data, Bar
+if __name__ == "__main__": signal.signal(signal.SIGTERM, signal.SIG_DFL); app = App(); p3.Gtk.main()

@@ -1,0 +1,47 @@
+#!/usr/bin/python3
+"""Changing to this theme: brush strokes paint a calling card over the screens, and wipe it off again when everything is ready.
+
+Closes, prints "covered", waits for a line on stdin (or 5 seconds), then opens. Started by theme-curtain.
+"""
+import math, os, sys, time
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent)); sys.dont_write_bytecode = True
+from p5 import *
+import brush
+from gi.repository import Gdk, GLib, Gtk
+CLOSE, HOLD = .4, 5
+state = {"phase": "close", "t": None}
+
+
+def card(W, H):
+    """The rings, the hat and the words, over a whole screen."""
+    s = cairo.ImageSurface(cairo.FORMAT_ARGB32, W, H); c = cairo.Context(s); k = max(W / 1920, H / 1200); c.set_source_rgba(*hx(RED)); c.paint(); c.translate(W / 2, H / 2); c.scale(k, k)
+    for i, r in enumerate((1090, 960, 840, 725, 615, 505, 400, 290, 180)): c.arc(0, -30, r, 0, 7); c.set_source_rgba(*hx(BLACK if i % 2 == 0 else RED)); c.fill()
+    hat = png("hat.png"); z = 1.5; c.save(); c.scale(z, z); c.set_source_surface(hat, -hat.get_width() / 2 + 6, -hat.get_height() / 2 - 62); c.get_source().set_filter(cairo.FILTER_BEST); c.paint(); c.restore()
+    px = 170; w = cut(PAD, "Take Your Heart", px, None); c.translate(-w / 2, 318); c.rotate(-.02); cut(c, "Take Your Heart", px, WHITE, BLACK, WHITE); return s
+
+
+def now():
+    if state["t"] is None: state["t"] = time.monotonic()
+    age = time.monotonic() - state["t"]
+    return (min(1, age / CLOSE), True) if state["phase"] == "close" else (1, True) if state["phase"] == "hold" else (min(1, age / brush.LAST), False)
+
+
+def go(*_):
+    if state["phase"] == "close": state["early"] = True   # told to open before it has closed: right after, then
+    elif state["phase"] == "hold": state.update(phase="open", t=None)
+    return False
+
+
+def tick():
+    if any(s.bad for s in screens): os.execv(str(Path.home() / ".local/bin/theme-curtain"), ["theme-curtain", "mono", *sys.argv[2:]])
+    age = time.monotonic() - state["t"] if state["t"] else 0
+    if state["phase"] == "close" and age > CLOSE + .03: state.update(phase="hold", t=time.monotonic()); print("covered", flush=True); "early" in state and go()
+    elif state["phase"] == "hold" and age > HOLD: go()
+    elif state["phase"] == "open" and age > brush.LAST + .02: Gtk.main_quit(); return False
+    return True
+
+
+if __name__ == "__main__":
+    d = Gdk.Display.get_default(); screens = [brush.Screen(card, now, d.get_monitor(i), "theme-curtain") for i in range(d.get_n_monitors())]
+    GLib.io_add_watch(sys.stdin, GLib.PRIORITY_DEFAULT, GLib.IOCondition.IN | GLib.IOCondition.HUP, go); GLib.timeout_add(8, tick); Gtk.main()

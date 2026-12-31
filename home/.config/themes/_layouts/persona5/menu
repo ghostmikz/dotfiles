@@ -1,0 +1,219 @@
+#!/usr/bin/python3
+"""Persona 5's pause menu as a launcher.
+
+Arrows or mouse to move, Enter to confirm, type to search apps, Esc to go back.
+Keys, pages and the graphics code are Persona 3's; only the look and the motion are different. Joker himself is in joker.py.
+"""
+import math, random, sys, threading, time
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent)); sys.dont_write_bytecode = True
+from p5 import *
+import brush, joker
+p3 = borrow("menu"); p3.ROWS = [(0, 0, 0, 0)] * 7   # seven rows fit
+PANEL, Z = "#d40008", 1200 / 1080
+LEAN = (-.045, .02, .03, -.03, .015, -.02, .025)       # how each row tilts
+STEP = (22, 34, -4, -44, -26, 16, -10)                # where each one ends, from the line
+SAYS = {"APPS": "Open an App", "BROWSER": "Browse the Web", "FILES": "View Files", "THEMES": "Change the Theme", "STATS": "Check the Computer", "SYSTEM": "Lock or Shut Down"}
+
+SHEET = [(1020, 790), (1200, 851), (1450, 916), (1700, 962), (1920, 987), (1920, 1200), (1405, 1200), (1330, 1180), (1200, 1132), (1010, 1043), (860, 945), (760, 874), (683, 818)]   # the light sheet behind the stats
+
+mix = lambda a, b, p: a + (b - a) * p
+soft = lambda p: clamp(p) ** 2 * (3 - 2 * clamp(p))
+
+
+class Menu(p3.Menu):
+    was, turned, joker, moved, brush, wiped = None, 0, None, None, None, 0
+
+    def __init__(self):
+        """The pictures are read from disk while the window is being made."""
+        self.early = {}; self.loader = threading.Thread(target=self.fetch, daemon=True); self.loader.start(); self.half = False; self.saving = p3.unplugged(); super().__init__()
+
+    def fetch(self):
+        for what, how in (("film", joker.read), ("stars", lambda: png("stars.png")), ("tiles", lambda: png("ui/tiles.png")), ("n1", lambda: png("ui/n1.png"))):
+            try: self.early[what] = how()
+            except Exception as e: print(what, e, file=sys.stderr)   # tried again where it is needed
+        import dates
+
+    def count(self): self.saving = p3.unplugged(); return super().count()
+
+    def show(self, page, active=0):
+        if getattr(self, "page", page) != page: self.was, self.turned, self.moved = self.page, time.monotonic(), time.monotonic()
+        back = page == "main" and getattr(self, "page", page) != page and self.brush and self.brush.room and not self.closing; super().show(page, active); self.wiped = 0
+        if back: self.wiped = time.monotonic(); self.moved = self.listed = self.popped = self.wiped - 60   # the main page is simply there, under the strokes
+        if page == "apps": own = {n.upper(): n for _, n, *_ in ((0, n) for n, _ in self.apps)}; self.items = [(own.get(n, n), f) for n, f in self.items]   # names as they are written
+
+    def hover(self, _, e):
+        for i, y0, y1 in getattr(self, "hits", []):
+            if y0 <= e.y < y1 and (e.x < self.W * .5) == (self.page in ("main", "stats")) and i != self.active: self.move(i - self.active)
+
+    def render(self, a, _):
+        if not self.glass: return True
+        W, H, to = a.get_allocated_width(), a.get_allocated_height(), self.glass; to.start(W, H); now = time.monotonic()
+        if self.warm and not self.brush and self.brush is not False:
+            try: self.brush = brush.Brush(to.gl)
+            except RuntimeError as e: print("no strokes:", e, file=sys.stderr); self.brush = False
+            to.start(W, H)
+        if self.brush and self.closing:   # the page stops where it was and is swept off the desktop
+            tex = self.brush.keep(W, H, lambda: self.draw(to)); to.start(W, H); to.clear(); self.brush.show(tex, W, H, clamp((now - self.closing) / brush.LAST))
+        elif self.brush and self.page != "main": tex = self.brush.keep(W, H, lambda: self.draw(to)); to.start(W, H); to.clear(); to.gl.glBindTexture(0x0DE1, tex); to.quad(2, 0, H, W, -H, 1, 1, 1, 1)   # kept, for going back
+        else:
+            self.draw(to)
+            if self.wiped: self.brush.show(self.brush.room[3], W, H, clamp((now - self.wiped) / brush.LAST), -1, 2)
+            if now - self.wiped > brush.LAST: self.wiped = 0
+        return True
+
+    def tick(self, *_):   # the stars never stop, so every refresh is drawn; every other one on battery, once all else stands still
+        if self.closing and time.monotonic() - self.closing > brush.LAST + .02: self.win.destroy(); return False
+        self.half = not self.half; film = getattr(self, "film", None); calm = self.saving and film and film[0].endswith("-rest") and not self.closing and time.monotonic() - max(self.born, self.popped, self.listed, self.moved or 0, self.wiped) > 1.2
+        if not calm or self.half: self.redraw()
+        return True
+
+    def scene(self, to, W, H, k, now, gone):
+        """Joker moving into this page's pose while the line between the two sides swings round."""
+        main = self.page == "main"; film = self.film = self.joker.at({"main": "open", "apps": "apps", "stats": "stats"}.get(self.page, "sub"), now - (self.moved or self.born))
+        lean = math.tan(math.radians(16.6)); slip = (-lean * H * gone ** 2, H * gone ** 2) if main else (0, 0)
+        tex = self.joker.draw(W, H, film, slip, now * 26 % 1200, (1 if self.was else out((now - self.born) / .12)) * (1 - gone ** 2))
+        to.start(W, H); to.gl.glBindTexture(0x0DE1, tex); to.quad(2, 0, H, W, -H, 1, 1, 1, 1)
+
+    def draw(self, to):
+        W, H = self.win.get_allocated_width(), self.win.get_allocated_height(); k = min(W / 1920, H / 1200); self.W, now = W, time.monotonic(); to.clear()
+        if not self.warm:   # get the slow things ready before the clock starts
+            self.warm = True; self.loader.join()
+            if self.glass:
+                try: self.joker = joker.Joker(self.glass.gl, self.early.pop("stars", None) or png("stars.png"), self.early.pop("film", None)); to.start(W, H)
+                except (RuntimeError, OSError, AttributeError) as e: print("no moving Joker:", e, file=sys.stderr)
+            for n in ("tiles", f"n{min(7, self.active + 1)}"): self.pic(n, k)
+            d = cairo.ImageSurface(cairo.FORMAT_ARGB32, round(430 * k), round(330 * k)); self.date(cairo.Context(d), k); self.cache["date"] = time.strftime("%H%M%d"), d
+            for i, (n, _) in enumerate(self.items[:7]): self.sprite(n, False, i, k)
+            held = time.monotonic() - now; self.born += held; self.listed += held; self.popped += held; now = time.monotonic()
+        age, gone = now - self.born, clamp((now - self.closing) / .28) if self.closing and not self.brush else 0
+        if self.joker: self.scene(to, W, H, k, now, gone)
+        else: to.fill(W, H, hx(PANEL)[:3] if self.page == "main" else (0, 0, 0))
+        main = self.page == "main"; n = len(self.items); quick = self.turned and now - self.turned < 5
+        fade = min(clamp((age - .24) / .08), 1 - clamp(gone * 3)) * (clamp((now - self.moved - {"apps": .36, "stats": .36}.get(self.page, .2)) / .08) if self.was else 1)
+        if fade > 0 and main:   # the tiles lie on the stars, the number card under them
+            slide = 60 * k * (1 - out((age - .24) / .3)) if not self.was else 0; right = W - 1920 * k + slide
+            to.put(self.pic(f"n{min(7, self.active + 1)}", k), right + (1440 * Z - 265) * k, 456 * Z * k, fade); to.put(self.pic("tiles", k), right + (1220 * Z - 265) * k, 0, fade)
+            self.badge(to, "date", time.strftime("%H%M%d"), 24 * k, 16 * k, 430 * k, 330 * k, fade, lambda c: self.date(c, k))
+        if fade > 0: self.command(to, W, H, k, main, fade)
+        self.rows(to, W, H, k, now, gone)
+        if fade > 0: self.badge(to, "hints", self.page, W - 900 * k, H - 110 * k, 900 * k, 110 * k, fade, lambda c: keys(c, 836 * k, 50 * k, [("A-Z", "Search")] * (self.page == "apps") + [("Esc", "Close" if main else "Back"), ("Enter", "Confirm")], k))
+
+    def pic(self, name, k):
+        if (name, k) not in self.cache: s = self.early.pop(name, None) or png(f"ui/{name}.png"); self.cache[name, k] = s if k == 1 else png(f"ui/{name}.png", s.get_width() * k)
+        return self.cache[name, k]
+
+    def command(self, to, W, H, k, main, fade):
+        """COMMAND in black and white, swapped where it crosses the line, with a line of small print."""
+        if self.page == "apps": say = self.query + "_" if self.query else "Which app do you want to open?"
+        else: say = SAYS.get(self.items[self.active][0], "") if main else "How is the computer doing?" if self.page == "stats" else "What do you want to do?"
+        line = self.joker.film[self.film[0]]["frames"][self.film[1]]["line"] if self.joker else (816, 600, 16.6)
+        apps = self.page == "apps"; stats = self.page == "stats"; at = (604, 758) if main else (446, 740) if apps else (940, 690) if stats else (40, 668)
+        def lettering(c):
+            c.scale(k, k)
+            if main: c.translate(20, 20)
+            elif apps: c.translate(20, 205); c.rotate(math.radians(-17.5)); c.scale(.93, .93)
+            elif stats: c.translate(10, 206); c.rotate(math.radians(-14)); c.scale(.98, .98)
+            else: c.translate(5, 109); c.rotate(math.radians(-5.2)); c.scale(1 / 1.024, 1 / 1.024)
+            c.set_source_rgba(1, 1, 1, 1); stamp(c, FONT["art"]["command"]["at"])
+        def print_(c):
+            c.scale(k, k); c.translate(*((478, 288) if main else (505, 352) if apps else (650, 258) if stats else (618, 300))); c.rotate(0 if main else -.16 if apps else -.2 if stats else -.045); big = 46 if self.query else 40; w = text(c, say, "Nimbus Sans Narrow Bold Oblique", big, -9999, 0, hx(WHITE)); caption(c, say, big * min(1, 560 / max(w, 1)), 0, 0)
+        size = round(960 * k), round((508 if stats else 460) * k)
+        def made(fn, form): q = cairo.ImageSurface(form, *size); fn(cairo.Context(q)); return q
+        if self.cache.get("letters", (0,))[0] != (self.page, k): self.cache["letters"] = (self.page, k), made(lettering, cairo.FORMAT_A8)
+        if self.cache.get("said", (0,))[0] != (self.page, k, say): self.cache["said"] = (self.page, k, say), (self.cache["letters"][1], made(print_, cairo.FORMAT_ARGB32))
+        def draw(c):
+            word, small = self.cache["said"][1]; c.scale(k, k)
+            left, top = at; t = math.tan(math.radians(line[2])); cross = lambda y: line[0] - left + (line[1] - top - y) * t
+            if stats:   # black where the light sheet lies under it, white beside it
+                for sheet in (0, 1): c.save(); poly(c, [(x - left, y - top) for x, y in SHEET] + ([(-99, -99), (-99, 999), (1999, 999), (1999, -99)] if not sheet else [])); c.set_fill_rule(cairo.FILL_RULE_WINDING if sheet else cairo.FILL_RULE_EVEN_ODD); c.clip(); c.identity_matrix(); c.set_source_rgba(*hx(BLACK if sheet else WHITE)); c.mask_surface(word, 0, 0); c.restore()
+            for side in () if stats else (0, 1):
+                far = -999 if side == 0 else 2999; dark = (side == 1) == main; c.save(); poly(c, ((cross(-50), -50), (far, -50), (far, 500), (cross(500), 500))); c.clip(); c.identity_matrix(); c.set_source_rgba(*hx(WHITE if dark else BLACK)); c.mask_surface(word, 0, 0); c.restore()
+            c.identity_matrix(); c.set_source_surface(small, 0, 0); c.paint()
+        self.badge(to, "command", (self.page, say, tuple(line)), at[0] * k, at[1] * k, 960 * k, (508 if stats else 460) * k, fade, draw)
+
+    def badge(self, to, name, key, x, y, w, h, alpha, fn):
+        old = self.cache.get(name)
+        if not old or old[0] != key: s = cairo.ImageSurface(cairo.FORMAT_ARGB32, round(w), round(h)); fn(cairo.Context(s)); old = self.cache[name] = (key, s)
+        to.put(old[1], x, y, alpha)
+
+    def date(self, c, k):
+        import dates
+        d = time.localtime(); c.scale(k, k); dates.lockup(c, d.tm_mon, d.tm_mday, d.tm_wday); c.translate(44, 272); c.rotate(-.2); caption(c, f"{d.tm_hour:02}:{d.tm_min:02}", 58, 0, 20, False)
+
+    def word(self, name, px):
+        """A word's letters and its black backing, as two masks with room round them."""
+        key = name, round(px)
+        if key not in self.sprites:
+            if len(self.sprites) > 60: self.sprites.clear()
+            w = cut(PAD, name, px, None); r = []
+            for ink, paper in ((WHITE, None), ("#00000000", BLACK)): s = cairo.ImageSurface(cairo.FORMAT_A8, math.ceil(w + px), math.ceil(px * 2)); c = cairo.Context(s); c.translate(px * .5, px); cut(c, name, px, ink, paper); r.append((s, -px * .5, -px))
+            self.sprites[key] = *r, w
+        return self.sprites[key]
+
+    def sprite(self, name, on, row, k):
+        key = (name, on, row, self.page, round(k * 1000))
+        if key not in self.sprites:
+            if len(self.sprites) > 60: self.sprites.clear()
+            if self.page == "apps":
+                s = cairo.ImageSurface(cairo.FORMAT_ARGB32, math.ceil(520 * k), math.ceil(130 * k)); c = cairo.Context(s); c.scale(k, k); r = random.Random(row); c.translate(260, 65); a, b, d, e = (r.uniform(-5, 5) for _ in range(4)); poly(c, ((-230 + a, -36 + b), (230 + d, -36 - b), (230 + e, 38 + d), (-222 - a, 38 + e)), BLACK)
+                n = name; w = text(PAD, n, "P052 Bold", 38, -9999, 0, hx(WHITE)); c.rotate(b / 230 * -.5); globals()["name"](c, n, 38 * min(1, 420 / max(w, 1)), -206, 13, WHITE)
+            else:
+                px = fit(name, 82 * k, 620 * k); (mask, mx, my), (back, bx, by), w = self.word(name, px); s = cairo.ImageSurface(cairo.FORMAT_ARGB32, math.ceil(w + 80 * k), math.ceil(200 * k)); c = cairo.Context(s); c.translate(w + 40 * k, 100 * k); c.rotate(LEAN[row]); c.translate(-w, 0)
+                c.set_source_rgba(0, 0, 0, 1); c.mask_surface(back, bx, by); c.set_source_rgba(1, 1, 1, 1); c.mask_surface(mask, mx, my)
+            self.sprites[key] = s
+        return self.sprites[key]
+
+    def chosen(self, name, row, k, t):
+        """The chosen row, drawn anew for every frame because its colours drift."""
+        if self.page == "apps":
+            s = cairo.ImageSurface(cairo.FORMAT_ARGB32, math.ceil(720 * k), math.ceil(240 * k)); c = cairo.Context(s); c.scale(k, k); c.translate(360, 120); c.save(); c.translate(-230, 0); cy, re = shards(460, 78, t, name); poly(c, cy, CYAN); poly(c, re, "#ff0029"); c.restore()
+            poly(c, ((-226, -30), (232, -40), (222, 36), (-216, 42)), PALE); n = name; w = text(PAD, n, "P052 Bold", 42, -9999, 0, hx(WHITE)); globals()["name"](c, n, 42 * min(1, 420 / max(w, 1)), -208, 14, BLACK); return s, 360 * k, 120 * k
+        px = fit(name, 106 * k, 660 * k); *both, w = self.word(name, px); size = math.ceil(w + 300 * k), math.ceil(300 * k); key = "tilted", name, row, size
+        def on(form): s = cairo.ImageSurface(form, *size); c = cairo.Context(s); c.translate(w + 150 * k, 150 * k); c.rotate(LEAN[row]); c.translate(-w, 0); return s, c
+        if key not in self.sprites:   # tilting letters is slow, so it is done once
+            r = []
+            for q in both: s, c = on(cairo.FORMAT_A8); c.mask_surface(*q); r.append((s, None, None))
+            self.sprites[key] = r
+        pic, black = self.sprites[key]; s, c = on(cairo.FORMAT_ARGB32); glow(c, pic, black, w, px, t, name); return s, w + 150 * k, 150 * k
+
+    def shine(self, to, W, H, name, row, k, t, x, y, z):
+        """The chosen row again, but put together by the graphics chip."""
+        lit = self.joker.glow
+        if self.page == "apps":
+            key = "plate", name, round(k * 1000)
+            if key not in self.sprites:
+                s = cairo.ImageSurface(cairo.FORMAT_ARGB32, math.ceil(720 * k), math.ceil(240 * k)); c = cairo.Context(s); c.scale(k, k); c.translate(360, 120); poly(c, ((-226, -30), (232, -40), (222, 36), (-216, 42)), PALE)
+                w = text(PAD, name, "P052 Bold", 42, -9999, 0, hx(WHITE)); globals()["name"](c, name, 42 * min(1, 420 / max(w, 1)), -208, 14, BLACK); self.sprites[key] = s
+            s = self.sprites[key]; x -= 360 * k * z; y -= 120 * k * z; lit(W, H, x, y, s.get_width(), s.get_height(), z, [[((a + 130) * k, (b + 120) * k) for a, b in q] for q in shards(460, 78, t, name)]); to.start(W, H); to.put(s, x, y, 1, False, z); return
+        px = fit(name, 106 * k, 660 * k); key = "tilted", name, row, round(k * 1000)
+        if key not in self.sprites:   # tilting letters is slow, so it is done once
+            *both, w = self.word(name, px); r = []
+            for q in both: s = cairo.ImageSurface(cairo.FORMAT_A8, math.ceil(w + 300 * k), math.ceil(300 * k)); c = cairo.Context(s); c.translate(w + 150 * k, 150 * k); c.rotate(LEAN[row]); c.translate(-w, 0); c.mask_surface(*q); r.append(s)
+            self.sprites[key] = r, w
+        masks, w = self.sprites[key]; u, v = math.cos(LEAN[row]), math.sin(LEAN[row]); put = lambda a, b: (w + 150 * k + (a - w) * u - b * v, 150 * k + (a - w) * v + b * u)
+        lit(W, H, x - (w + 150 * k) * z, y - 150 * k * z, masks[0].get_width(), masks[0].get_height(), z, [[put(*p) for p in q] for q in shards(w, px, t, name)], key, masks); to.start(W, H)
+
+    def rows(self, to, W, H, k, now, gone):
+        vis = list(range(self.top, min(len(self.items), self.top + 7))); apps, main = self.page == "apps", self.page == "main"; roomy = not apps and len(vis) < 7; gap = (88 if apps else 110 if roomy else 96) * k; self.hits = []; last = None
+        y0 = 118 * k if apps else (270 if main else 330 if self.page == "stats" else 150) * k; lean = math.tan(math.radians(16.6))
+        def place(row, y): return (1450 + 9 * row) * k if apps else (816 * k + (600 * k - y) * lean if main else (900 if self.page == "stats" else W / k - 330) * k) + (0 if apps else STEP[row]) * k
+        if not vis: s = cairo.ImageSurface(cairo.FORMAT_ARGB32, math.ceil(520 * k), math.ceil(130 * k)); to.put(self.sprite("Nothing found", False, 0, k), place(0, y0) - 260 * k, y0 - 65 * k)
+        for i in vis:
+            row = i - self.top; y = y0 + row * gap + (0 if apps else (26 if roomy else 13) * k * ((i > self.active) - (i < self.active))); self.hits.append((i, y - gap / 2, y + gap / 2)); name = "REALLY?" if self.sure == i else self.items[i][0]
+            p = out((now - max(self.listed + ({"apps": .35, "stats": .24}.get(self.page, .16) if self.was and now - self.moved < 1 else 0), self.born + .26) - row * .02) / .22) - gone ** 2; x = place(row, y) + W * .5 * (1 - p) * (-1 if main or self.page == "stats" else 1)
+            if p <= 0: continue   # still off the screen: its lettering is made when it comes in, not all in one frame
+            if i == self.active: last = name, row, x, y; continue
+            s = self.sprite(name, False, row, k); to.put(s, x - (260 * k if apps else s.get_width() - 40 * k), y - (65 if apps else 100) * k)
+        if last:   # on top of its neighbours, and it lands with a small bounce
+            name, row, x, y = last; q = clamp((now - self.popped) / .1); z = 1 + .22 * (1 - q) ** 2
+            if self.joker: self.shine(to, W, H, name, row, k, now, x, y, z)
+            else: s, ax, ay = self.chosen(name, row, k, now); to.put(s, x - ax * z, y - ay * z, 1, True, z)
+        n = len(self.items)
+        if apps and n > 7:   # the game's scroll bar
+            def bar(c): c.scale(k * .75, k * .69); q = lambda a, b: [(8 + a * 26, a * 520 + 6), (30 + a * 26, a * 520 + 4), (30 + b * 26, b * 520 + 4), (8 + b * 26, b * 520 + 6)]; poly(c, q(0, 1), WHITE); u, v = self.top / n, (self.top + 7) / n; c.translate(4.4, 4); c.scale(.79, .985); poly(c, q(0, 1), BLACK); poly(c, q(u, v), WHITE)
+            self.badge(to, "bar", (self.top, n), 1036 * k, 392 * k, 70 * k, 540 * k, clamp((now - max(self.listed, self.born) - .4) / .1) * (1 - gone), bar)
+
+
+p3.Menu = Menu
+if __name__ == "__main__": p3.main()

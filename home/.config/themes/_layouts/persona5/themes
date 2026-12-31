@@ -1,0 +1,166 @@
+#!/usr/bin/python3
+"""Pick a theme from a hand of calling cards: thrown in, turned over, and the knife goes through the one you choose.
+
+Arrows, mouse or scroll to move, Enter or click to choose, Esc to throw them away.
+"""
+import ctypes, fcntl, hashlib, math, os, random, signal, subprocess, sys, time
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent)); sys.dont_write_bytecode = True
+from p5 import *
+p3 = borrow("menu"); Gdk, GLib, Gtk, L = p3.Gdk, p3.GLib, p3.Gtk, p3.GtkLayerShell
+from gi.repository import GdkPixbuf
+THEMES = Path.home() / ".config/themes"
+CACHE = Path.home() / ".cache/theme-cards"
+CW, CH, M, REST = 740, 544, 60, .6      # a calling card, the empty edge around its picture, and its size while not chosen
+LEAN = (-.075, .05, -.04, .085, -.06)   # how crooked each one lies
+
+
+class Glass(p3.Glass):
+    """The menu's drawing on the graphics chip, plus pictures that turn in space and can be darkened."""
+    VERT = b"""#version 150
+uniform vec4 box; uniform vec3 spot[4]; uniform int loose; out vec2 at;
+void main() { at = vec2(gl_VertexID & 1, gl_VertexID >> 1); vec2 p = box.xy + at * box.zw; vec3 s = loose == 1 ? spot[gl_VertexID] : vec3(p, 1.); gl_Position = vec4((s.x * 2. - 1.) * s.z, (1. - s.y * 2.) * s.z, 0., s.z); }"""
+    FRAG = b"""#version 150
+in vec2 at; out vec4 col; uniform sampler2D pic, hue; uniform vec4 tint; uniform int kind;
+void main() { col = kind == 0 ? tint : texture(pic, at) * vec4(tint.rgb, 1.) * tint.a; }"""
+
+    def __init__(self): super().__init__(); self.spot, self.loose = (self.gl.glGetUniformLocation(self.prog, n) for n in (b"spot", b"loose"))
+    def turned(self, pic, corners, light, alpha):
+        g = self.gl; g.glUniform1i(self.loose, 1); g.glUniform3fv(self.spot, 4, (ctypes.c_float * 12)(*(v for x, y, w in corners for v in (x / self.W, y / self.H, w)))); self.put_tint = light
+        self.put(pic, 0, 0, alpha); g.glUniform1i(self.loose, 0); self.put_tint = 1
+    put_tint = 1
+    def quad(self, kind, x, y, w, h, *tint): k = self.put_tint if kind == 2 else 1; super().quad(kind, x, y, w, h, *(v * k for v in tint[:3]), tint[3])
+
+
+def skew(w, h, e, seed):
+    """A sheet of paper around the middle, e bigger on every side and not quite square."""
+    r = random.Random(seed); v = lambda: r.uniform(0, 9); return ((-w / 2 - e - v(), -h / 2 - e - v()), (w / 2 + e + v(), -h / 2 - e + v()), (w / 2 + e - v(), h / 2 + e + v()), (-w / 2 - e + v(), h / 2 + e - v()))
+
+
+def sheet():
+    s = cairo.ImageSurface(cairo.FORMAT_ARGB32, CW + 2 * M, CH + 2 * M); c = cairo.Context(s); c.translate(CW / 2 + M, CH / 2 + M); return s, c
+
+
+def back():
+    """The side with the rings, as the Phantom Thieves send it."""
+    s, c = sheet(); poly(c, skew(CW, CH, 0, 3), WHITE); c.save(); poly(c, skew(CW, CH, -7, 3)); c.clip(); c.set_source_rgba(*hx(RED)); c.paint()
+    for i, r in enumerate((560, 485, 415, 345, 290, 232, 185, 128, 74)): c.arc(0, -10, r, 0, 7); c.set_source_rgba(*hx(BLACK if i % 2 == 0 else RED)); c.fill()
+    c.restore(); hat = png("hat.png"); c.set_source_surface(hat, -hat.get_width() / 2 + 6, -258); c.paint()
+    k = 92; w = cut(PAD, "Take Your Heart", k, None); c.translate(-w / 2, 192); c.rotate(-.02); cut(c, "Take Your Heart", k, WHITE, BLACK, WHITE); return s
+
+
+def front(name):
+    """The theme's wallpaper in the card's black and red edge, its name cut out along the bottom. Kept, since wallpapers are big."""
+    pic = next(iter(sorted((THEMES / name).glob("wallpaper.*"))), None); code = Path(__file__).stat().st_mtime, (HERE / "p5.py").stat().st_mtime
+    f = CACHE / ("p5-" + hashlib.md5(f"{name}{pic}{pic.stat().st_mtime if pic else 0}{code}".encode()).hexdigest() + ".png")
+    if f.exists(): return cairo.ImageSurface.create_from_png(str(f))
+    s, c = sheet(); seed = len(name); poly(c, skew(CW, CH, 0, seed), BLACK); poly(c, skew(CW, CH, -9, seed + 1), RED); shape = skew(CW, CH, -24, seed + 2); poly(c, shape, BLACK)
+    if pic:
+        w, h = GdkPixbuf.Pixbuf.get_file_info(str(pic))[1:]; z = max(CW / w, CH / h); pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(pic), round(w * z), round(h * z), True)
+        c.save(); poly(c, shape); c.clip(); Gdk.cairo_set_source_pixbuf(c, pb, -pb.get_width() / 2, -pb.get_height() / 2); c.paint(); c.restore()
+    px = fit(name, 138, CW - 130); c.translate(-CW / 2 - 14, CH / 2 - 42); c.rotate(-.045); cut(c, name, px, WHITE, BLACK, WHITE)
+    CACHE.mkdir(parents=True, exist_ok=True); s.write_to_png(str(f)); return s
+
+
+def under():
+    """What shows behind the chosen card: a white sheet and a red one, slipped out of line."""
+    s, c = sheet(); c.save(); c.translate(15, 17); c.rotate(.022); poly(c, skew(CW, CH, 4, 8), RED); c.restore(); c.translate(5, 6); c.rotate(-.012); poly(c, skew(CW, CH, 4, 9), WHITE); return s
+
+
+class Picker:
+    def __init__(self):
+        self.names = sorted(p.parent.name for p in THEMES.glob("*/theme.conf")); now = (THEMES / "_state/current").read_text().strip(); n = len(self.names)
+        self.sel = self.names.index(now) if now in self.names else 0; self.up = [float(i == self.sel) for i in range(n)]; self.pos = None
+        self.back, self.under, self.faces, self.knife = back(), under(), [front(t) for t in self.names], png("day/knife.png")
+        self.foot = cairo.ImageSurface(cairo.FORMAT_ARGB32, 700, 110); keys(cairo.Context(self.foot), 636, 50, [("Esc", "Back"), ("Enter", "Load")])
+        self.born, self.end, self.chosen, self.last, self.glass, self.spots = None, 0, None, 0, None, []
+        w = self.win = Gtk.Window(); L.init_for_window(w); L.set_namespace(w, "persona-cards"); L.set_layer(w, L.Layer.OVERLAY); L.set_exclusive_zone(w, -1)
+        for e in (L.Edge.TOP, L.Edge.BOTTOM, L.Edge.LEFT, L.Edge.RIGHT): L.set_anchor(w, e, True)
+        L.set_keyboard_mode(w, L.KeyboardMode.EXCLUSIVE); w.set_app_paintable(True); w.set_visual(w.get_screen().get_rgba_visual()); w.connect("destroy", Gtk.main_quit)
+        w.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.SCROLL_MASK)
+        a = self.area = Gtk.GLArea(); a.set_required_version(3, 2); a.set_auto_render(False); a.set_has_alpha(True); a.add_events(w.get_events()); a.connect("realize", self.lens); a.connect("render", self.render); w.add(a)
+        w.connect("key-press-event", self.key); w.connect("motion-notify-event", self.hover); w.connect("button-press-event", lambda *a: self.click(*a) or True)
+        w.connect("scroll-event", lambda _, e: self.move({Gdk.ScrollDirection.UP: -1, Gdk.ScrollDirection.DOWN: 1}.get(e.direction, 0)) or True); w.show_all(); w.add_tick_callback(self.tick)
+
+    sent = False
+    lens, flat, render = p3.Menu.lens, p3.Menu.flat, p3.Menu.render
+    def redraw(self): self.area.queue_render() if self.area else self.win.queue_draw()
+
+    def move(self, d):
+        if not self.end: self.sel = (self.sel + d) % len(self.names)
+    def key(self, _, e):
+        k = Gdk.keyval_name(e.keyval)
+        if k in ("Left", "Up", "ISO_Left_Tab", "h", "k"): self.move(-1)
+        elif k in ("Right", "Down", "Tab", "l", "j"): self.move(1)
+        elif k in ("Return", "KP_Enter", "space"): self.choose()
+        elif k == "Escape": self.close()
+        return True
+    def under_mouse(self, e):   # the chosen one lies on top
+        for i, x, y, z, t in reversed(self.spots):
+            dx, dy = e.x - x, e.y - y; u, v = dx * math.cos(t) + dy * math.sin(t), dy * math.cos(t) - dx * math.sin(t)
+            if abs(u) < CW / 2 * z and abs(v) < CH / 2 * z: return i
+    def hover(self, _, e):
+        i = self.under_mouse(e)
+        if i is not None and not self.end and self.born and time.monotonic() - self.born > .8: self.sel = i
+    def click(self, _, e):
+        i = self.under_mouse(e)
+        if e.button == 3 or i is None: self.close()
+        elif not self.end: self.sel = i; self.choose()
+    def choose(self):
+        if not self.end: self.chosen, self.end = self.sel, time.monotonic()
+    def close(self):
+        if not self.end: self.end = time.monotonic()
+
+    def tick(self, *_):
+        now = time.monotonic(); dt = min(.05, now - (self.last or now)); self.last = now; ease = 1 - math.exp(-dt * 15); n = len(self.names); busy = self.born is None or now - self.born < .9 + .07 * n or self.end
+        half = max(0, (n - 3) / 2); goal = min((n - 1) / 2 + half, max((n - 1) / 2 - half, self.sel)); self.pos = goal if self.pos is None else self.pos   # the hand only slides when it is too wide
+        if self.pos != goal: self.pos = goal if abs(goal - self.pos) < .002 else self.pos + (goal - self.pos) * ease; busy = True
+        for i, o in enumerate(self.up):
+            g = float(i == self.sel)
+            if o != g: self.up[i] = g if abs(g - o) < .003 else o + (g - o) * ease; busy = True
+        if self.end and self.chosen is not None and not self.sent and now - self.end > .3: self.sent = True; p3.spawn(str(Path.home() / ".local/bin/theme"), "set", self.names[self.chosen])
+        if self.end and now - self.end > (1.25 if self.chosen is not None else .3): self.win.destroy(); return False   # stays until the change has covered it
+        if busy: self.redraw()
+        return True
+
+    def lay(self, to, pic, x, y, z, tilt, flip=0, light=1, alpha=1):
+        """A sheet with its middle at x, y, turned flip about its upright axis, nearer edges larger."""
+        w, h = pic.get_width() / 2 * z, pic.get_height() / 2 * z; a, b = math.cos(tilt), math.sin(tilt); q = []
+        for v in (-h, h):
+            for u in (-w, w): d = 1 + u * math.sin(flip) / (1700 * self.k); X, Y = u * math.cos(flip) / d, v / d; q.append((x + X * a - Y * b, y + X * b + Y * a, d))
+        if self.glass: return to.turned(pic, q, light, alpha)
+        c = to.cr; c.save(); c.translate(x, y); c.rotate(tilt); c.scale(z * max(.01, abs(math.cos(flip))), z); c.set_source_surface(pic, -pic.get_width() / 2, -pic.get_height() / 2); c.paint_with_alpha(alpha)
+        if light < 1: c.set_source_rgba(0, 0, 0, (1 - light) * alpha); c.mask_surface(pic, -pic.get_width() / 2, -pic.get_height() / 2)
+        c.restore()
+
+    def draw(self, to):
+        W, H, now = self.win.get_allocated_width(), self.win.get_allocated_height(), time.monotonic(); k = self.k = min(W / 1920, H / 1200); to.clear(); self.born = self.born or now; pos = self.sel if self.pos is None else self.pos
+        age, t = now - self.born, now - self.end if self.end else 0; gone = clamp(t / .28); taken = self.chosen is not None; shade = .82 * out(age / .25) * (1 if taken else 1 - gone)
+        to.quad(0, 0, 0, W, H, 0, 0, 0, shade) if self.glass else (to.cr.set_source_rgba(0, 0, 0, shade), to.cr.paint()); hit = t - .13; self.spots = []   # hit: since the knife landed
+        for i in sorted(range(len(self.up)), key=lambda i: self.up[i]):
+            up = self.up[i]; late = age - .07 * i; fly, flip = 1 - out(late / .42), math.pi * (1 - (lambda p: p * p * (3 - 2 * p))(clamp((late - .24) / .34))); z = k * (REST + (1 - REST) * up); lean = LEAN[i % 5] * (1 - .55 * up)
+            side = sum((1 if i > j else -1) * o for j, o in enumerate(self.up) if j != i); x = W / 2 + ((i - pos) * 470 + side * 150) * k; y = H * .49 + ((-1) ** i * 26 * (1 - up)) * k
+            x, y, tilt = x + fly * W * .75, y + fly * H * .8, lean + fly * 3.4   # thrown in from the lower right, still spinning
+            if taken and i == self.chosen and hit > 0: s = math.exp(-hit * 13); tilt += .045 * math.sin(hit * 62) * s; z *= 1 - .05 * s
+            elif self.end and i != self.chosen: q = gone ** 2; x += (i - pos + .3) * 260 * q * k; y += H * 1.1 * q; tilt += (.9 if i % 2 else -.9) * q
+            self.spots.append((i, x, y, z, tilt)); side_up = flip < math.pi / 2
+            if up > .01 and side_up: self.lay(to, self.under, x, y, z, tilt, flip, 1, up)
+            self.lay(to, self.faces[i] if side_up else self.back, x, y, z, tilt, flip if side_up else flip - math.pi, .5 + .5 * up if side_up else 1)
+            if taken and i == self.chosen:
+                far = (1 - clamp(t / .13)) ** 1.5; u = .92 * k; to.put(self.knife, x + 60 * k + 900 * far * k - 458 * .045 * u, y + 40 * k - 960 * far * k - 487 * .982 * u, 1, False, u)
+        to.put(self.foot, W - 700 * k, H - 110 * k, out((age - .3) / .15) * (1 - gone), False, k)
+
+
+p3.Glass = Glass
+p3.Menu = Picker
+def main():
+    lock = open(Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "persona-cards.lock", "a+")
+    try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:   # already open: the same key closes it
+        lock.seek(0); pid = lock.read().strip()
+        if pid.isdigit(): os.kill(int(pid), signal.SIGUSR1)
+        return
+    lock.truncate(0); lock.write(str(os.getpid())); lock.flush(); p3.let_go(); p = Picker(); GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, lambda: p.close() or True); Gtk.main()
+
+
+if __name__ == "__main__": main()

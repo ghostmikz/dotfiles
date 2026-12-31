@@ -1,0 +1,117 @@
+#!/usr/bin/python3
+"""Persona 5's day change as a calendar: the dates drop in over Tokyo, move on by one, and the knife lands in today.
+
+Arrows or scroll to move, Home for today, Esc or a click to close.
+Dates and weekdays are typed in Phantom Menu, a font traced from BHDown's redrawn game art, by way of Mive82/Persona-5-Calendar and M1ora/RoyalCalendar, whose
+layout this follows. Tokyo and the timing: Jack-Pettigrew/Persona-5-Day-Progression.
+"""
+import math, sys, time
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent)); sys.dont_write_bytecode = True
+from p5 import *
+from dates import *
+from PIL import Image
+import brush
+p3 = borrow("calendar"); RED, BLUE = SUN, SAT
+# where dates stand, from three before today to three after: x and y from the middle of the screen, size, tilt
+ROW = ((-1000, 60, .4, -9), (-643, 105, .53, -2), (-364, 247, .72, 6), (0, 388, 1, 0), (372, 152, .69, -4), (667, 4, .55, 7), (1040, -110, .42, 10))
+CAPTION = (0, 7, -7, -10, 3, 0, -8, 4, -4, 0, -5, 5, -12, -9, 4, -2, 3, -14, -12, 2, 8, -3, 6, -7, 0, 5, -10, -4, 5, -6, 4)   # how each date's weekday is stuck on
+DROP, STAY, SLIDE, STAB = .25, 1.0, .1667, .05   # the game's timing, in seconds
+mix = lambda a, b, p: a + (b - a) * p
+
+
+def trim(s, z):
+    """A smaller copy without its empty edges, and where the standing point is on it."""
+    a = cairo.ImageSurface(cairo.FORMAT_ARGB32, math.ceil(s.get_width() * z), math.ceil(s.get_height() * z)); c = cairo.Context(a); c.scale(z, z); c.set_source_surface(s, 0, 0); c.get_source().set_filter(cairo.FILTER_GOOD); c.paint(); a.flush()
+    x0, y0, x1, y1 = Image.frombuffer("RGBA", (a.get_width(), a.get_height()), bytes(a.get_data()), "raw", "RGBA", a.get_stride(), 1).getchannel("A").getbbox(); x0, y0 = x0 - 1, y0 - 1
+    b = cairo.ImageSurface(cairo.FORMAT_ARGB32, x1 - x0 + 1, y1 - y0 + 1); c = cairo.Context(b); c.set_source_surface(a, -x0, -y0); c.paint(); return b, 360 * 1.35 * z - x0, 400 * 1.35 * z - y0, z
+
+
+class Calendar(p3.Calendar):
+    K = 1.35   # dates are kept at the size of the middle one
+    moved, sweep, begun, hid = 0, None, None, False
+
+    def photo(self, W, H): s = cairo.ImageSurface(cairo.FORMAT_ARGB32, W, H); self.draw(None, cairo.Context(s)); return s
+    def swept(self): self.begun = self.begun or time.monotonic(); return min(1, max(0, time.monotonic() - self.begun - .05) / brush.LAST), False
+
+    def spot(self, d, W, H): x, y, *_ = self.stand(d); k = W / 1920; return W / 2 + x * k, H / 2 + (y - 150) * k
+
+    def stand(self, o):
+        o = min(2.999, max(-2.999, o)) + 3; i = int(o); return [mix(a, b, o - i) for a, b in zip(ROW[i], ROW[i + 1])]
+
+    def pic(self, i):
+        """A date with its weekday stuck on, standing on (360, 400)."""
+        if i in self.pics: return self.pics[i]
+        d = self.day(i); n, wd = str(d.day), WEEK[d.weekday()]
+        num, word, a, b = masks(n), masks(wd), INFO[n], INFO[wd]; h = 300; k = h / a["size"][1]; w = a["size"][0] * k; s = cairo.ImageSurface(cairo.FORMAT_ARGB32, round(720 * self.K), round(560 * self.K)); c = cairo.Context(s); c.scale(self.K, self.K); c.translate(360, 400)
+        lx, ly, rx, ry = -w / 2 + a["base"][0] * w, -h + a["base"][1] * h, -w / 2 + a["base"][2] * w, -h + a["base"][3] * h; slope = (ry - ly) / max(1, rx - lx)
+        turn = CAPTION[d.day - 1]; x = 0 if d.day < 10 else 32; z = .7; half = b["size"][0] * z / 2; t = math.tan(math.radians(turn)); y = max(ly + (e - lx) * slope - t * (e - x) for e in (max(-w / 2, x - half), min(w / 2, x + half))) - 89
+        def number(m, col): c.save(); c.translate(-w / 2, -h); c.scale(k, k); c.set_source_rgba(*hx(col)); c.mask_surface(m, 0, 0); c.restore()
+        def label(m, col): c.save(); c.translate(x, y); c.rotate(math.radians(turn - b["turn"])); c.scale(z, z); c.set_source_rgba(*hx(col)); c.mask_surface(m, -b["size"][0] / 2, -b["top"]); c.restore()
+        label(word[0], "#000000"); number(num[0], "#000000"); number(num[1], WHITE); label(word[1], WHITE); number(num[2], RED if d.weekday() == 6 else BLUE if d.weekday() == 5 else "#000000")
+        label(masks(wd + "-dark")[0], "#000000"); label(word[2], WHITE); self.pics[i] = [trim(s, z) for z in (1, .72, .53)]
+        if len(self.pics) > 160: self.pics = {k: v for k, v in self.pics.items() if abs(k - self.pos) < 20}
+        return self.pics[i]
+
+    def ground(self, W, H):
+        """Tokyo at this hour, and at the one before it, which it fades in from."""
+        h = time.localtime().tm_hour; now = "day" if 5 <= h < 16 else "sunset" if 16 <= h < 19 else "night"; r = []
+        for t in ({"day": "night", "sunset": "day", "night": "sunset"}[now], now):
+            f = png(f"day/{t}.jpg"); z = max(W / f.get_width(), H / f.get_height()); s = cairo.ImageSurface(cairo.FORMAT_RGB24, W, H); c = cairo.Context(s); c.translate((W - f.get_width() * z) / 2, (H - f.get_height() * z) / 2); c.scale(z, z); c.set_source_surface(f, 0, 0); c.paint(); r.append(s)
+        self.knife = png("day/knife.png", 294 * self.K); self.pic(2); return r   # the one that slides in, before anything moves
+
+    def tick(self):
+        now = time.monotonic(); dt = min(.05, now - (self.last or now)); self.last = now; age = now - self.born if self.born else 0
+        if self.end:   # held still under a window that sweeps it away
+            if not self.sweep: self.sweep = brush.Screen(self.photo, self.swept, self.win.get_screen().get_display().get_monitor_at_window(self.win.get_window()))
+            if self.sweep.bad or self.begun and now - self.begun > brush.LAST + .07 or now - self.end > 2: self.sweep.win.destroy(); self.win.destroy(); return False
+            if self.begun and now - self.begun > .03 and not self.hid: self.hid = True; self.win.queue_draw()
+            return True
+        if age < STAY + SLIDE: self.pos = -1 + clamp((age - STAY) / SLIDE)
+        else:
+            self.pos += (self.want - self.pos) * (1 - math.exp(-14 * dt))
+            if abs(self.want - self.pos) < .002: self.pos = float(self.want)
+        state = (self.pos, self.end and now, self.born is None or (age < 1.6 and now))
+        if state != getattr(self, "seen", None): self.seen = state; self.win.queue_draw()
+        elif age > 1.6 and self.pos == self.want and not self.end:   # a week ahead each way, one at a time
+            i = next((i for n in range(3, 11) for i in (self.want + n, self.want - n) if i not in self.pics), None)
+            if i is not None: self.pic(i)
+        return True
+
+    def draw(self, _, c):
+        W, H = self.win.get_allocated_width(), self.win.get_allocated_height(); k = W / 1920
+        if not self.back or self.back[0].get_width() != W: self.back = self.ground(W, H)
+        now = time.monotonic(); self.born = self.born or now; age = now - self.born; seen = min(1, age / .12)
+        c.set_operator(cairo.OPERATOR_SOURCE); c.set_source_rgba(0, 0, 0, 0); c.paint(); c.set_operator(cairo.OPERATOR_OVER)
+        if self.hid: return
+        if seen < 1: c.push_group()
+        f = clamp((age - STAY + .5) / .6667); c.set_operator(cairo.OPERATOR_SOURCE) if f in (0, 1) else None
+        if f < 1: c.set_source_surface(self.back[0], 0, 0); c.paint()
+        if f > 0: c.set_source_surface(self.back[1], 0, 0); c.paint_with_alpha(f) if f < 1 else c.paint()
+        c.set_operator(cairo.OPERATOR_OVER)
+        for i in sorted(range(math.floor(self.pos) - 3, math.ceil(self.pos) + 4), key=lambda i: -abs(i - self.pos)):
+            o = i - self.pos
+            if abs(o) > 2.98: continue
+            x, y = self.spot(o, W, H); _, _, z, a = self.stand(o); alpha = 1; first = age < STAY; away = clamp(-2 - o)
+            if away: a -= 120 * away; y -= 110 * k * away; alpha = 1 - away                       # the oldest one tumbles off
+            if first: y -= 800 * k * (1 - clamp((age - (0, .1667, .25, .25)[min(3, round(abs(o)))]) / DROP))   # they drop in, middle first
+            hit = age - STAY - SLIDE - STAB
+            if i == 0 and 0 < hit < .1: a += 20 * math.sin(hit / .1 * 2 * math.pi)                # today shakes as the knife lands
+            c.save(); c.translate(x, y); c.rotate(math.radians(a)); pic, px, py, own = next((v for v in reversed(self.pic(i)) if v[3] >= z - .01), self.pic(i)[0]); q = z * k
+            c.save(); c.scale(q / own, q / own); c.set_source_surface(pic, -px, -py); c.get_source().set_filter(cairo.FILTER_BILINEAR); c.paint_with_alpha(alpha) if alpha < 1 else c.paint(); c.restore(); c.scale(q, q)
+            if i == 0 and hit > -STAB:
+                n = INFO[str(self.day(0).day)]; w = 300 * n["size"][0] / n["size"][1]; fly = 1 - clamp((hit + STAB) / STAB); tx, ty = -w / 2 + n["tip"][0] * w + 15, -300 + n["tip"][1] * 300 + 15
+                c.scale(self.K, self.K); c.translate(tx + 380 * fly, ty - 650 * fly); u = 294 / 458 * self.K; c.scale(1 / self.K, 1 / self.K); c.set_source_surface(self.knife, -458 * .045 * u, -487 * .982 * u); c.get_source().set_filter(cairo.FILTER_BILINEAR); c.paint()
+            c.restore()
+        d = self.day(round(self.pos)); self.month(c, d, k)
+        if seen < 1: c.pop_group_to_source(); c.paint_with_alpha(seen)
+
+    def month(self, c, d, k):
+        if getattr(self, "named", (0,))[0] != d.month: s = cairo.ImageSurface(cairo.FORMAT_ARGB32, round(320 * k), round(320 * k)); self.badge(cairo.Context(s), d, k); self.named = d.month, s
+        c.set_source_surface(self.named[1], 0, 0); c.paint()
+    def badge(self, c, d, k):
+        for m, col in zip(masks(f"m{d.month}"), ("#000000", WHITE, "#000000")): c.save(); c.translate(56 * k, 48 * k); c.scale(.62 * k, .62 * k); c.set_source_rgba(*hx(col)); c.mask_surface(m, 0, 0); c.restore()
+
+
+p3.Calendar = Calendar
+if __name__ == "__main__": p3.main()

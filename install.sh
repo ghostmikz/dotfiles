@@ -29,4 +29,4 @@ if [ "${1:-}" = --login ]; then
 fi
 
 [ -d "$backup" ] && echo "Your old files are in $backup"
-echo "Done. Start Sway, then run: systemctl --user enable --now theme-toasts; theme set persona"
+echo "Done. Start Sway, then run: systemctl --user enable --now theme-toasts; theme set persona3"

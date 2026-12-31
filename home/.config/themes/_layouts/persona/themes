@@ -181,7 +181,8 @@ def main():
         if pid.isdigit(): os.kill(int(pid), signal.SIGUSR1)
         return
     lock.truncate(0); lock.write(str(os.getpid())); lock.flush()
-    p = Picker(); GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, lambda: p.close() or True); Gtk.main()
+    def bad(*e): sys.__excepthook__(*e); sys.stderr.flush(); os._exit(1)   # it has the whole keyboard, so if anything goes wrong it must close
+    sys.excepthook = bad; p = Picker(); GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, lambda: p.close() or True); Gtk.main()
 
 
 if __name__ == "__main__": main()

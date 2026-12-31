@@ -1,0 +1,65 @@
+#!/usr/bin/python3
+"""Persona 5's desktop: Joker on red (Atlus art), who leans a little with the mouse, and a music player.
+
+Started by the bar. Holds still on battery and under windows, like Persona 3's train, which it is built on.
+"""
+import ctypes as C, math, signal, sys, time
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent)); sys.dont_write_bytecode = True
+from p5 import *
+p3 = borrow("train"); gl, U, Gtk, Gdk, L = p3.gl, p3.U, p3.Gtk, p3.Gdk, p3.L
+from gi.repository import GdkPixbuf
+FRAG = b"""#version 150
+in vec2 at; out vec4 col; uniform sampler2D pic; uniform vec2 size, look;
+void main() {
+    float a = size.x / size.y, b = 1.6; vec2 uv = (at - .5) * (a < b ? vec2(a / b, 1.) : vec2(1., b / a)) / 1.03 + .5 - look * .006;
+    col = vec4(texture(pic, uv).rgb, 1.); }"""
+
+
+class Window(p3.Window):
+    def load(self, a):
+        a.make_current()
+        if a.get_error(): print("no graphics:", a.get_error().message, file=sys.stderr); return
+        prog = gl.glCreateProgram()
+        for kind, src in ((0x8B31, p3.VERT), (0x8B30, FRAG)):
+            s = gl.glCreateShader(kind); gl.glShaderSource(s, 1, C.byref(C.c_char_p(src)), None); gl.glCompileShader(s); gl.glAttachShader(prog, s); ok = C.c_int(); gl.glGetShaderiv(s, 0x8B81, C.byref(ok))
+            if not ok.value: log = C.create_string_buffer(2000); gl.glGetShaderInfoLog(s, 2000, None, log); print(log.value.decode(), file=sys.stderr)
+        gl.glLinkProgram(prog); gl.glUseProgram(prog); vao, x = U(), U(); gl.glGenVertexArrays(1, C.byref(vao)); gl.glBindVertexArray(vao); pb = GdkPixbuf.Pixbuf.new_from_file(str(HERE / "img/wall.jpg"))
+        gl.glGenTextures(1, C.byref(x)); gl.glActiveTexture(0x84C0); gl.glBindTexture(0x0DE1, x); gl.glPixelStorei(0x0CF5, 4); gl.glTexImage2D(0x0DE1, 0, 0x8058, pb.get_width(), pb.get_height(), 0, 0x1907, 0x1401, pb.get_pixels()); gl.glGenerateMipmap(0x0DE1)
+        for k, v in ((0x2801, 0x2703), (0x2800, 0x2601), (0x2802, 0x812F), (0x2803, 0x812F)): gl.glTexParameteri(0x0DE1, k, v)
+        self.prog, self.vao, self.tex, self.at = prog, vao, [x], {k: gl.glGetUniformLocation(prog, k.encode()) for k in ("size", "look", "t")}
+
+
+class Player(p3.Player):
+    """A torn black card. The star is play and pause."""
+    W, H, TILT, K, STAR = 540, 210, -.06, 1, (424, 82)
+    def __init__(self, app, mon):
+        self.app, self.song, self.artist, self.on, self.pos, self.len, self.slide, self.got, self.timer = app, "", "", False, 0, 0, 0, time.monotonic(), 0
+        w = self.win = Gtk.Window(); L.init_for_window(w); L.set_namespace(w, "persona-mp3"); L.set_layer(w, L.Layer.BOTTOM); L.set_monitor(w, mon); L.set_exclusive_zone(w, -1)
+        for e in (L.Edge.BOTTOM, L.Edge.RIGHT): L.set_anchor(w, e, True)
+        w.set_size_request(self.W, self.H); w.set_app_paintable(True); w.set_visual(w.get_screen().get_rgba_visual()); w.set_has_tooltip(True)
+        w.add_events(Gdk.EventMask.BUTTON_PRESS_MASK); w.connect("draw", self.draw); w.connect("button-press-event", lambda *a: self.click(*a) or True); w.connect("query-tooltip", self.tip); w.show_all()
+        p3.follow(("playerctl", "-F", "metadata", "--format", "{{status}}\t{{title}}\t{{artist}}\t{{position}}\t{{mpris:length}}"), self.news)
+
+    def place(self, c): c.translate(20, 44); c.rotate(self.TILT)
+    def spot(self, x, y):
+        x, y = x - 20, y - 44; a = -self.TILT; x, y = x * math.cos(a) - y * math.sin(a) - self.STAR[0], x * math.sin(a) + y * math.cos(a) - self.STAR[1]
+        return None if abs(x) > 88 or abs(y) > 50 else "play-pause" if abs(x) < 46 else "previous" if x < 0 else "next"
+
+    def draw(self, _, c):
+        c.set_operator(cairo.OPERATOR_SOURCE); c.set_source_rgba(0, 0, 0, 0); c.paint(); c.set_operator(cairo.OPERATOR_OVER); self.place(c)
+        poly(c, ((26, 6), (540, -8), (560, 156), (40, 162)), RED); poly(c, ((0, 6), (560, -4), (560, 148), (14, 144)), WHITE); poly(c, ((9, 14), (560, 4), (560, 140), (21, 136)), BLACK)
+        c.save(); c.rectangle(34, 14, 296, 120); c.clip(); title = self.song or "No music"; tw = name(c, title, 32, -9999, 0); lap = tw + 60; off = self.slide % lap if tw > 290 else 0
+        for i in ((0, 1) if tw > 290 else (0,)): name(c, title, 32, 37 - off + i * lap, 56)
+        name(c, self.artist or ("" if self.song else "Play something"), 21, 38, 86, "#c4c4c4")
+        if self.len:
+            p = min(1, (self.pos + (time.monotonic() - self.got if self.on else 0)) / self.len)
+            for f, k in ((1, "#4a4a4a"), (p, "#ff2a36")): poly(c, ((42, 104), (42 + 278 * f, 104), (36 + 278 * f, 113), (36, 113)), k)
+        c.restore(); X, Y = self.STAR; star(c, X, Y - 4, 60, WHITE, -.1, .56); star(c, X, Y - 4, 51, RED, -.1, .56); c.set_source_rgba(1, 1, 1, 1)
+        for d in (-1, 1): poly(c, ((X + d * 82, Y), (X + d * 62, Y - 11), (X + d * 62, Y + 11)), WHITE)
+        if self.on: [poly(c, ((X + a, Y - 15), (X + a + 8, Y - 15), (X + a + 8, Y + 11), (X + a, Y + 11)), WHITE) for a in (-11, 3)]
+        else: poly(c, ((X - 9, Y - 17), (X + 16, Y - 2), (X - 9, Y + 13)), WHITE)
+
+
+p3.Window, p3.Player = Window, Player
+if __name__ == "__main__": signal.signal(signal.SIGTERM, signal.SIG_DFL); app = p3.App(); Gtk.main()

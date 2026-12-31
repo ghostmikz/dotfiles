@@ -11,11 +11,17 @@ for n, v in (("Gtk", "3.0"), ("Gdk", "3.0"), ("GtkLayerShell", "0.1"), ("PangoCa
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, GtkLayerShell, Pango, PangoCairo
 
 HOME = Path.home()
-HERE = HOME / ".config/themes/persona"
+HERE = HOME / ".config/themes/persona3"
 # size, x offset, skewX, skewY: the first four are the site's own rows
 ROWS = [(80, 0, -6, 10), (66, -20, -11, -10), (68, -8, 0, -4), (74, -16, -3, 5), (66, 6, -8, -6), (72, -12, -4, 4), (64, 4, -9, -3)]
+# where each page's list goes, as parts of the screen: middle across, middle down, widest. Then its colors: letters, the big arrow, the arrow behind, the chosen name on and off the arrow
+CYAN, WHITE, PINK, RED = (.235, .886, 1), (1, 1, 1), (.92, .31, .47, .88), (1, .16, .16)
+PAGES = {"main": (.64, .517, .42, CYAN, WHITE, PINK, RED, (.42, 0, .06)), "apps": (.335, .362, .40, (.04, .2, .82), (.03, .1, .72), PINK, WHITE, (.03, .1, .72)),
+         "stats": (.215, .6, .33, WHITE, WHITE, PINK, RED, (.42, 0, .06)), "system": (.235, .4, .36, CYAN, WHITE, PINK, RED, (.42, 0, .06))}
+COVER, OPEN = .3, .36   # going to another page: circles cover the old one, then open on the new one
 BLOCKS = [(0x0d, 0x1a, 0x3a), (0x1a, 0x6a, 0xff), (0x7d, 0xd4, 0xfc)]
 ease = lambda p: 1 - (1 - min(1, max(0, p))) ** 4
+soft = lambda p: min(1, max(0, p)) ** 2 * (3 - 2 * min(1, max(0, p)))
 
 
 def lerp(p, keys):
@@ -27,6 +33,38 @@ def lerp(p, keys):
 
 sys.dont_write_bytecode = True
 hud = importlib.machinery.SourceFileLoader("hud", str(Path(__file__).resolve().parent / "hud.py")).load_module()
+
+
+def clip(page, end): return str(HERE / ("menu" + ("" if page == "main" else "-" + page) + end))
+
+
+class Stats:
+    """How the computer is doing, as short lines."""
+    def __init__(self): self.busy = self.times(); self.load = 0
+
+    def times(self): t = [int(x) for x in open("/proc/stat").readline().split()[1:9]]; return sum(t), t[3] + t[4]
+
+    def lines(self):
+        now = self.times(); total, idle = now[0] - self.busy[0], now[1] - self.busy[1]
+        if total > 20: self.load, self.busy = 100 * (total - idle) / total, now
+        mem = {x.split(":")[0]: int(x.split()[1]) for x in open("/proc/meminfo")}; disk = os.statvfs(HOME); up = int(float(open("/proc/uptime").read().split()[0])) // 60
+        rows = [f"CPU {self.load:.0f}%", f"MEMORY {100 - 100 * mem['MemAvailable'] / mem['MemTotal']:.0f}%", f"DISK {100 - 100 * disk.f_bavail / disk.f_blocks:.0f}%", f"UP {up // 60}H {up % 60}M"]
+        for b in sorted(Path("/sys/class/power_supply").glob("BAT*")):
+            try: rows.insert(0, f"BATTERY {int((b / 'capacity').read_text())}%"); break
+            except (OSError, ValueError): pass
+        return rows
+
+
+def unplugged():
+    """Whether the computer runs on its battery."""
+    try: return not any((p / "online").read_text().strip() == "1" for p in Path("/sys/class/power_supply").iterdir() if (p / "online").exists()) and any(Path("/sys/class/power_supply").glob("BAT*"))
+    except OSError: return False
+
+
+def let_go():
+    """This window has the whole keyboard. If anything goes wrong it must close, or nothing can be typed anywhere."""
+    def bad(*e): sys.__excepthook__(*e); sys.stderr.flush(); os._exit(1)
+    sys.excepthook = bad
 
 
 def spawn(*cmd):
@@ -47,13 +85,31 @@ class Paper:
     def video(self, pic, new, W, H):
         fw, fh = pic.get_width(), pic.get_height(); z = max(W / fw, H / fh); cr = self.cr
         cr.save(); cr.translate((W - fw * z) / 2, (H - fh * z) / 2); cr.scale(z, z); cr.set_source_surface(pic, 0, 0); cr.get_source().set_filter(cairo.FILTER_FAST); cr.paint(); cr.restore()
-    def put(self, pic, x, y, alpha=1, once=False): self.cr.set_source_surface(pic, x, y); self.cr.paint_with_alpha(alpha)
+    def put(self, pic, x, y, alpha=1, once=False, zoom=1): c = self.cr; c.save(); c.translate(x, y); c.scale(zoom, zoom); c.set_source_surface(pic, 0, 0); c.paint_with_alpha(alpha); c.restore()
     def fill(self, w, h, col): self.cr.set_source_rgb(*col); self.cr.rectangle(0, 0, w, h); self.cr.fill()
+    def rings(self, W, H, light, navy, hole):
+        c = self.cr; far = math.hypot(W, H) / 2; c.push_group()
+        for size, col in ((light, SKY), (navy, NAVY), (hole and hole + .12, SKY)): c.set_source_rgb(*col); c.arc(W / 2, H / 2, size * far, 0, 7); c.fill()
+        c.set_operator(cairo.OPERATOR_CLEAR); c.arc(W / 2, H / 2, hole * far, 0, 7); c.fill(); c.pop_group_to_source(); c.paint()
+
+
+SKY, NAVY = (.427, .82, .973), (.114, .125, .467)   # the two colors of the circles
+
+
+class Tape:
+    """Passes pictures on and remembers them, so that a page can be shown again as it was."""
+    def __init__(self, to): self.to, self.seen = to, []
+    def put(self, *a): self.seen.append(a); self.to.put(*a)
 
 
 class Film:
     """A video frame as the video stores it: brightness for every pixel, color for every fourth. A third of the size of a picture."""
     def __init__(self, w, h, stride, start, size): self.w, self.h, self.stride, self.start, self.room = w, h, stride, start, (ctypes.c_char * size)()
+
+
+class Shot:
+    """A video frame that stays on the graphics chip: only where it lies is passed on, nothing is copied. It is kept for as long as it may be on screen."""
+    def __init__(self, sample, w, h, fd, wide, start, order): self.sample, self.w, self.h, self.fd, self.wide, self.start, self.order = sample, w, h, fd, wide, start, order
 
 
 class Glass:
@@ -68,6 +124,12 @@ void main() {
         float y = 1.1644 * (texture(pic, at).r - .0627); vec2 c = texture(hue, at).rg - .502;
         col = vec4(y + 1.7927 * c.g, y - .2132 * c.r - .5329 * c.g, y + 2.1124 * c.r, 1.); return;
     }
+    if (kind == 4) {   // circles from the middle of the screen: light blue, navy over it, then a hole with a light blue rim
+        float d = length((at - .5) * vec2(tint.w, 1.)) * 2. / length(vec2(tint.w, 1.)), e = fwidth(d);
+        vec3 sky = vec3(.427, .82, .973), navy = vec3(.114, .125, .467); float a = smoothstep(e, -e, d - tint.x), b = smoothstep(e, -e, d - tint.y);
+        vec3 c = mix(sky, navy, b); if (tint.z > 0.) c = mix(c, sky, smoothstep(e, -e, d - tint.z - .12)), a *= smoothstep(-e, e, d - tint.z);
+        col = vec4(c * a, a); return;
+    }
     col = kind == 0 ? tint : kind == 1 ? vec4(texture(pic, at).rgb, 1.) : texture(pic, at) * tint.a; }"""
 
     def __init__(self):
@@ -78,7 +140,7 @@ void main() {
             x = g.glCreateShader(kind); g.glShaderSource(x, 1, ctypes.byref(ctypes.c_char_p(src)), None); g.glCompileShader(x); g.glAttachShader(prog, x)
         g.glLinkProgram(prog); ok = ctypes.c_int(); g.glGetProgramiv(prog, 0x8B82, ctypes.byref(ok))
         if not ok.value: raise RuntimeError("shader")
-        self.vao = ctypes.c_uint(); g.glGenVertexArrays(1, ctypes.byref(self.vao)); self.prog, self.tex, self.film, self.live, self.planes = prog, {}, None, None, None
+        self.vao = ctypes.c_uint(); g.glGenVertexArrays(1, ctypes.byref(self.vao)); self.prog, self.tex, self.film, self.live, self.planes, self.egl = prog, {}, None, None, None, None
         g.glUseProgram(prog); g.glUniform1i(g.glGetUniformLocation(prog, b"hue"), 1)
         self.box, self.tint, self.kind = (g.glGetUniformLocation(prog, n) for n in (b"box", b"tint", b"kind"))
 
@@ -99,16 +161,37 @@ void main() {
         return old
 
     def video(self, pic, new, W, H):
-        g = self.gl; film = isinstance(pic, Film)
-        if film: self.reel(pic, new); w, h = pic.w, pic.h
+        g = self.gl; film = isinstance(pic, (Film, Shot))
+        if film: (self.lend if isinstance(pic, Shot) else self.reel)(pic, new); w, h = pic.w, pic.h
         else:
             if new or not self.film: self.film = self.load(pic, self.film)
             g.glBindTexture(0x0DE1, self.film[0]); _, w, h = self.film
         z = max(W / w, H / h); self.quad(3 if film else 1, (W - w * z) / 2, (H - h * z) / 2, w * z, h * z, 1, 1, 1, 1)
 
+    def lend(self, f, new):
+        """Look at a frame where the video chip left it."""
+        g, P, I = self.gl, ctypes.c_void_p, ctypes.c_int
+        if not self.egl:
+            e = ctypes.CDLL("libEGL.so.1"); e.eglGetProcAddress.restype = e.eglGetCurrentDisplay.restype = P; e.eglGetProcAddress.argtypes = [ctypes.c_char_p]
+            at = [e.eglGetProcAddress(n) for n in (b"eglCreateImageKHR", b"eglDestroyImageKHR", b"glEGLImageTargetTexture2DOES")]; here = e.eglGetCurrentDisplay()
+            if not here or not all(at): raise RuntimeError("no way to share video frames")
+            self.egl = P(here), ctypes.CFUNCTYPE(P, P, P, ctypes.c_uint, P, P)(at[0]), ctypes.CFUNCTYPE(ctypes.c_uint, P, P)(at[1]), ctypes.CFUNCTYPE(None, ctypes.c_uint, P)(at[2])
+            self.eyes = (ctypes.c_uint * 2)(); g.glGenTextures(2, self.eyes); new = True
+        here, make, drop, aim = self.egl
+        for i, (code, w, h) in enumerate(((0x20203852, f.w, f.h), (0x38385247, f.w // 2, f.h // 2))):   # brightness, then color
+            g.glActiveTexture(0x84C0 + i); g.glBindTexture(0x0DE1, self.eyes[i])
+            if not new: continue
+            what = (I * 17)(0x3057, w, 0x3056, h, 0x3271, code, 0x3272, f.fd, 0x3273, f.start[i], 0x3274, f.wide[i], 0x3443, ctypes.c_int(f.order & 0xffffffff).value, 0x3444, f.order >> 32, 0x3038)
+            pic = make(here, None, 0x3270, None, what)
+            if not pic: g.glActiveTexture(0x84C0); raise RuntimeError("the graphics chip would not take a video frame")
+            aim(0x0DE1, pic); drop(here, pic)
+            for k, v in ((0x2801, 0x2601), (0x2800, 0x2601), (0x2802, 0x812F), (0x2803, 0x812F)): g.glTexParameteri(0x0DE1, k, v)
+        g.glActiveTexture(0x84C0)
+
     def reel(self, f, new):
-        g, first = self.gl, not self.planes
-        if first: self.planes = (ctypes.c_uint * 2)(); g.glGenTextures(2, self.planes)
+        g, first = self.gl, not self.planes or self.size != (f.w, f.h)
+        if not self.planes: self.planes = (ctypes.c_uint * 2)(); g.glGenTextures(2, self.planes)
+        self.size = f.w, f.h
         for i, (kind, fmt, w, h, at, wide) in enumerate(((0x8229, 0x1903, f.w, f.h, 0, f.stride), (0x822B, 0x8227, f.w // 2, f.h // 2, f.start, f.stride // 2))):
             g.glActiveTexture(0x84C0 + i); g.glBindTexture(0x0DE1, self.planes[i])
             if first:
@@ -117,25 +200,27 @@ void main() {
             if new or first: g.glPixelStorei(0x0CF5, 1); g.glPixelStorei(0x0CF2, wide); g.glTexSubImage2D(0x0DE1, 0, 0, 0, w, h, fmt, 0x1401, ctypes.byref(f.room, at)); g.glPixelStorei(0x0CF5, 4)
         g.glActiveTexture(0x84C0)
 
-    def put(self, pic, x, y, alpha=1, once=False):
+    def put(self, pic, x, y, alpha=1, once=False, zoom=1):
         if once: t = self.live = self.load(pic, self.live)   # changes every frame, so it shares one place
         else:
             if id(pic) not in self.tex:
                 if len(self.tex) > 90: [self.gl.glDeleteTextures(1, ctypes.byref(t[0])) for t, _ in self.tex.values()]; self.tex.clear()
                 self.tex[id(pic)] = (self.load(pic), pic)   # keeps the picture too, so its id stays its own
             t = self.tex[id(pic)][0]
-        self.gl.glBindTexture(0x0DE1, t[0]); self.quad(2, x, y, t[1], t[2], 1, 1, 1, alpha)
+        self.gl.glBindTexture(0x0DE1, t[0]); self.quad(2, x, y, t[1] * zoom, t[2] * zoom, 1, 1, 1, alpha)
 
     def fill(self, w, h, col): self.quad(0, 0, 0, w, h, *col, 1)
+    def rings(self, W, H, light, navy, hole): self.quad(4, 0, 0, W, H, light, navy, hole, W / H)
 
 
 class Menu:
     def __init__(self):
         self.apps = sorted(((a.get_display_name(), a) for a in Gio.AppInfo.get_all() if a.should_show()), key=lambda x: x[0].lower())
-        self.born, self.closing, self.query, self.stack, self.cache, self.sprites = time.monotonic(), 0, "", [], {}, {}
-        self.frame = cairo.ImageSurface.create_from_png(str(HERE / "menu.png")); self.shown, self.done, self.warm, self.new, self.glass, self.scrap = None, False, False, True, None, None
+        self.born, self.closing, self.query, self.stack, self.cache, self.sprites, self.sizes, self.stats = time.monotonic(), 0, "", [], {}, {}, {}, Stats()
+        self.turn, self.opened, self.tape, self.broken = 0, 0, [], False; first = sys.argv[1] if sys.argv[1:] and sys.argv[1] in PAGES else "main"
+        self.frame, self.on = cairo.ImageSurface.create_from_png(clip(first, ".png")), first; self.shown, self.done, self.warm, self.new, self.glass, self.scrap = None, False, False, True, None, None
         self.pad = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1))   # only for measuring text
-        self.show("system" if sys.argv[1:] == ["system"] else "main")
+        self.show(first)
         w = self.win = Gtk.Window(); L = GtkLayerShell
         L.init_for_window(w); L.set_namespace(w, "persona-menu"); L.set_layer(w, L.Layer.OVERLAY); L.set_exclusive_zone(w, -1)
         for e in (L.Edge.TOP, L.Edge.BOTTOM, L.Edge.LEFT, L.Edge.RIGHT): L.set_anchor(w, e, True)
@@ -147,21 +232,24 @@ class Menu:
         w.connect("key-press-event", lambda _, e: self.key(Gdk.keyval_name(e.keyval), chr(Gdk.keyval_to_unicode(e.keyval) or 0)))
         w.connect("motion-notify-event", self.hover); w.connect("scroll-event", lambda *a: self.scroll(*a) or True)
         w.connect("button-press-event", lambda _, e: (self.back() if e.button == 3 else self.hover(_, e) or self.enter()) or True)   # unanswered clicks arrive twice
-        w.show_all(); w.add_tick_callback(self.tick)
-        self.pool, self.fresh, self.reader, self.lock = {}, None, None, threading.Lock()
+        w.show_all(); w.add_tick_callback(self.tick); GLib.timeout_add(2000, self.count)
+        self.pool, self.fresh, self.reader, self.lock = {}, [], None, threading.Lock()
 
     # ---- pages
     def show(self, page, active=0):
+        if getattr(self, "page", page) != page and (not self.turn or self.opened): self.turn, self.opened = time.monotonic(), 0
         self.page, self.sure = page, None
         if page == "main":
             web = Gio.AppInfo.get_default_for_uri_scheme("https")
             self.items = [("APPS", lambda: self.go("apps")), ("BROWSER", lambda: self.run(open_app, web)),
-                          ("TERMINAL", lambda: self.run(spawn, "kitty")), ("FILES", lambda: self.run(spawn, "thunar")),
-                          ("THEMES", lambda: self.run(spawn, str(HOME / ".local/bin/theme"))), ("SYSTEM", lambda: self.go("system"))]
+                          ("FILES", lambda: self.run(spawn, "thunar")),
+                          ("THEMES", lambda: self.run(spawn, str(HOME / ".local/bin/theme"))), ("STATS", lambda: self.go("stats")),
+                          ("SYSTEM", lambda: self.go("system"))]
         elif page == "apps":
             q = self.query.lower()
             hit = sorted((n.lower().find(q), n, a) for n, a in self.apps if q in n.lower()) if q else [(0, n, a) for n, a in self.apps]
             self.items = [(n.upper(), lambda a=a: self.run(open_app, a)) for _, n, a in hit]
+        elif page == "stats": self.items = self.measure()
         else:
             lock = ("swaylock", "-f", "-C", str(HOME / ".config/swaylock/config.conf"))
             self.items = [("LOCK", lambda: self.run(spawn, *lock)), ("SLEEP", lambda: self.run(spawn, "systemctl", "suspend")),
@@ -169,6 +257,14 @@ class Menu:
                           ("SHUT DOWN", lambda: self.ask("systemctl", "poweroff"))]
         self.active = min(active, max(0, len(self.items) - 1)); self.top = 0
         self.popped = self.listed = time.monotonic(); self.move(0)
+
+    def measure(self): return [(n, lambda: self.run(spawn, "kitty", "btop")) for n in self.stats.lines()]
+
+    def count(self):   # the numbers move while the page is open
+        if self.page == "stats" and not self.closing:
+            new = self.measure()
+            if len(new) == len(self.items) and [n for n, _ in new] != [n for n, _ in self.items]: self.items = new; self.redraw()
+        return True
 
     def go(self, page):
         self.stack.append((self.page, self.active)); self.query = ""; self.show(page)
@@ -217,7 +313,7 @@ class Menu:
 
     def hover(self, _, e):
         for i, y0, y1 in getattr(self, "hits", []):
-            if y0 <= e.y < y1 and e.x > self.W * .4 and i != self.active: self.move(i - self.active)
+            if y0 <= e.y < y1 and (e.x > self.W * .4 if self.page == "main" else e.x < self.W * .58) and i != self.active: self.move(i - self.active)
 
     def scroll(self, _, e): self.move(1 if e.direction == Gdk.ScrollDirection.DOWN else -1 if e.direction == Gdk.ScrollDirection.UP else 0)
 
@@ -232,43 +328,65 @@ class Menu:
             Gst.init(None); film = bool(self.glass); gpu = Gst.ElementFactory.find("vah264dec") and Gst.ElementFactory.find("vapostproc")
             if film: how = "vah264dec ! video/x-raw,format=NV12" if gpu else "decodebin ! videoconvert n-threads=4 ! video/x-raw,format=NV12"
             else: how = ("vah264dec ! vapostproc" if gpu else "decodebin ! videoconvert n-threads=4") + " ! video/x-raw,format=BGRx"
-            pipe = Gst.parse_launch(f'filesrc location="{HERE}/menu.mp4" ! qtdemux ! h264parse ! {how} ! queue max-size-buffers=2 ! appsink name=s max-buffers=2 sync=true')
-            sink, bus = pipe.get_by_name("s"), pipe.get_bus(); pipe.set_state(Gst.State.PLAYING)
             copy = ctypes.CDLL("libgstreamer-1.0.so.0").gst_buffer_extract; copy.restype = ctypes.c_size_t; copy.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
+            fd_of = ctypes.CDLL("libgstallocators-1.0.so.0").gst_dmabuf_memory_get_fd; fd_of.argtypes = [ctypes.c_void_p]
+            page = None; lend = self.lent = film and bool(gpu); offer = self.offer(GstVideo)
             while not self.done:
+                if page != self.page or lend != self.lent:   # each page has its own video
+                    if pipe: pipe.set_state(Gst.State.NULL)
+                    lend = self.lent
+                    page = self.page; pipe = Gst.parse_launch(f'filesrc location="{clip(page, ".mp4")}" ! qtdemux ! h264parse ! {"vah264dec ! video/x-raw(memory:DMABuf),format=DMA_DRM" if lend else how} ! queue max-size-buffers=2 ! appsink name=s emit-signals={str(lend).lower()} max-buffers=2 sync=true')
+                    sink, bus = pipe.get_by_name("s"), pipe.get_bus(); lend and offer(sink); pipe.set_state(Gst.State.PLAYING)
                 msg = bus.pop_filtered(Gst.MessageType.EOS | Gst.MessageType.ERROR)
-                if msg and msg.type == Gst.MessageType.EOS: pipe.seek_simple(Gst.Format.TIME, Gst.SeekFlags.FLUSH, 0)
+                if msg and msg.type == Gst.MessageType.EOS: pipe.seek_simple(Gst.Format.TIME, Gst.SeekFlags.FLUSH, 4 * Gst.SECOND if page == "main" else 0)   # the main one opens with a splash of 4 seconds, which is not repeated
+                elif msg and lend: self.lent = False; continue   # then with copies
                 elif msg: raise RuntimeError(msg.parse_error()[0].message)
                 got = sink.emit("try-pull-sample", 50 * Gst.MSECOND)
                 if not got: continue
                 c = got.get_caps().get_structure(0); w, h = c.get_value("width"), c.get_value("height"); b = got.get_buffer(); n = b.get_size()
-                with self.lock: slot = next(i for i in range(3) if i not in (self.shown, self.fresh))   # never the one on screen
-                if slot not in self.pool:
+                with self.lock: slot = next(i for i in range(4) if i != self.shown and i not in self.fresh)   # never the one on screen
+                if lend:
+                    m = GstVideo.buffer_get_video_meta(b); kind = (c.get_string("drm-format") or "").split(":")
+                    if not m or b.n_memory() != 1 or kind[0] != "NV12": self.lent = False; continue
+                    self.pool[slot] = (Shot(got, w, h, fd_of(hash(b.peek_memory(0))), m.stride[:2], m.offset[:2], int(kind[1], 16) if kind[1:] else 0), None, page, w, h, 0)
+                    with self.lock: self.fresh = self.fresh[-1:] + [slot]
+                    continue
+                if slot not in self.pool or self.pool[slot][3:] != (w, h, n):
                     if film:
                         m = GstVideo.buffer_get_video_meta(b); wide = (w + 3) // 4 * 4; stride, start = (m.stride[0], m.offset[1]) if m else (wide, wide * h)
-                        f = Film(w, h, stride, start, n); self.pool[slot] = (f, f.room)
-                    else: data = bytearray(n); self.pool[slot] = (cairo.ImageSurface.create_for_data(data, cairo.FORMAT_RGB24, w, h, n // h), (ctypes.c_char * n).from_buffer(data))
-                pic, room = self.pool[slot]
+                        f = Film(w, h, stride, start, n); self.pool[slot] = (f, f.room, page, w, h, n)
+                    else: data = bytearray(n); self.pool[slot] = (cairo.ImageSurface.create_for_data(data, cairo.FORMAT_RGB24, w, h, n // h), (ctypes.c_char * n).from_buffer(data), page, w, h, n)
+                pic, room = self.pool[slot][:2]; self.pool[slot] = (pic, room, page, w, h, n)
                 if copy(hash(b), 0, room, n) != n: raise RuntimeError("could not copy a frame")
                 if not film: pic.mark_dirty()
-                with self.lock: self.fresh = slot
+                with self.lock: self.fresh = self.fresh[-1:] + [slot]
         except Exception as e:
             print("no video:", e, file=sys.stderr); GLib.idle_add(self.still)
         if pipe: pipe.set_state(Gst.State.NULL)
 
-    def still(self): self.frame = cairo.ImageSurface.create_from_png(str(HERE / "menu-still.png")); self.new = True; self.redraw()
+    def offer(self, GstVideo):
+        """Tells the video chip that its frames may be passed on where they lie. Asked from C, because Python's own way in is not allowed to answer."""
+        P = ctypes.c_void_p; lib, obj = ctypes.CDLL("libgstreamer-1.0.so.0"), ctypes.CDLL("libgobject-2.0.so.0"); add, join = lib.gst_query_add_allocation_meta, obj.g_signal_connect_data
+        kind = hash(GstVideo.video_meta_api_get_type()); add.argtypes = [P, ctypes.c_size_t, P]; add.restype = None; CB = ctypes.CFUNCTYPE(ctypes.c_int, P, P, P)
+        self.answer = CB(lambda _, q, __: (add(q, kind, None), 1)[1]); join.argtypes = [P, ctypes.c_char_p, CB, P, P, ctypes.c_int]; join.restype = ctypes.c_ulong
+        return lambda sink: join(hash(sink), b"propose-allocation", self.answer, None, None, 0)
+
+    def still(self):
+        name = str(HERE / "menu-still.png") if self.page == "main" else clip(self.page, ".png")
+        self.broken, self.on, self.new = True, self.page, True; self.frame = cairo.ImageSurface.create_from_png(name); self.redraw()
 
     def pull(self):
         with self.lock:
-            if self.fresh is None: return False
-            self.shown, self.fresh = self.fresh, None; self.frame, self.new = self.pool[self.shown][0], True
+            self.fresh = [i for i in self.fresh if self.pool[i][2] == self.page]
+            if not self.fresh or self.turn and time.monotonic() - self.turn < COVER: return False
+            self.shown = self.fresh.pop(0); self.frame, self.new, self.on = self.pool[self.shown][0], True, self.page   # up to two wait in line, so none is lost when two come in one refresh
         return True
 
     def tick(self, *_):   # once per screen refresh
         if self.closing and time.monotonic() - self.closing > .42:
             self.done = True; self.reader and self.reader.join(.5); self.win.destroy(); return False
         now = time.monotonic()
-        if self.pull() or self.closing or now - max(self.born, self.popped, self.listed) < 1: self.redraw()
+        if self.pull() or self.closing or self.turn or now - max(self.born, self.popped, self.listed) < 1: self.redraw()
         return True
 
     # ---- drawing
@@ -288,27 +406,41 @@ class Menu:
     def render(self, a, _):
         if self.glass: self.glass.start(a.get_allocated_width(), a.get_allocated_height()); self.draw(self.glass)
         return True
-    def redraw(self): self.area.queue_render() if self.area else self.win.queue_draw()
+    def redraw(self):
+        clear = bool(self.closing) or time.monotonic() - self.born < 1   # a see-through window costs a third more, so only while something shows through
+        if self.area and self.warm and self.area.get_has_alpha() != clear: self.area.set_has_alpha(clear)
+        self.area.queue_render() if self.area else self.win.queue_draw()
 
     def draw(self, to):
         W, H = self.win.get_allocated_width(), self.win.get_allocated_height(); self.W, k, now = W, H / 1080, time.monotonic(); to.clear()
+        if not self.warm:   # get the slow things ready before the clock starts
+            self.warm = True; to.video(self.frame, True, W, H); self.new = False; self.page_(to, W, H, k, now + 9); to.clear(); held = time.monotonic() - now; self.born += held; self.listed += held; self.popped += held; now += held
         age = now - self.born; out = now - self.closing if self.closing else 0
         if age > .18 and out < .2:
-            to.video(self.frame, self.new, W, H); self.new = False
-            n, minute = len(self.items), int(time.time() // 60)
-            if self.page != "main": self.part(to, "tag", (self.page, H), 0, 0, W * .4, H * .5, lambda c: self.tag(c, k))
-            self.rows(to, W, H, k, now)
-            dw, dh = 330 * 1.55 * k, 64 * 1.55 * k
-            self.part(to, "date", (minute, H), W - dw, 0, dw, dh, lambda c: (c.scale(1.55 * k, 1.55 * k), hud.date(c)))
-            self.part(to, "hints", (self.page, self.query, n > len(ROWS) and self.active, H), W * .5, H - 180 * k, W * .5, 180 * k,
-                      lambda c: (c.translate(-W * .5, -(H - 180 * k)), self.hints(c, W, H, k)))
+            if self.turn and now - self.turn >= COVER and self.on != self.page and (self.broken or now - self.turn > COVER + 1.2): self.still()
+            try: to.video(self.frame, self.new, W, H)
+            except RuntimeError as e: print("copying the video:", e, file=sys.stderr); self.lent = False
+            self.new = False; wait = self.turn and (now - self.turn < COVER or self.on != self.page)
+            if self.turn and not wait and not self.opened: self.opened = now; self.listed = self.popped = now + .04
+            if wait: [to.put(*a) for a in self.tape]   # the old page, until it is covered
+            else: tape = Tape(to); self.page_(tape, W, H, k, now); self.tape = tape.seen
+            if wait: t = min(1, (now - self.turn) / COVER); to.rings(W, H, 1.02 * soft(t / .75), 1.02 * soft((t - .3) / .7), 0)
+            elif self.turn:
+                p = (now - self.opened) / OPEN
+                if p < 1: to.rings(W, H, 2, 2, max(.001, 1.02 * soft(p)))
+                else: self.turn = 0
             if not self.reader: self.play()
-            if not self.warm:   # the first full drawing is slow: hold the clock while the wipes hide everything
-                self.warm = True; held = time.monotonic() - now; self.born += held; self.listed += held; self.popped += held
         for i, c in reversed(list(enumerate(BLOCKS))):   # three wipes, darkest on top
             t = (out if self.closing else age) - i * .05
             w = lerp(t / .45, [(0, 0), (.4, 1), (.6, 1), (1, 0)]) if 0 < t < .45 else 0
             if w > 0: to.fill(W * w, H, [v / 255 for v in c])
+
+    def page_(self, to, W, H, k, now):
+        n, minute = len(self.items), int(time.time() // 60); self.rows(to, W, H, k, now)
+        dw, dh = 330 * 1.55 * k, 64 * 1.55 * k
+        self.part(to, "date", (minute, H), W - dw, 0, dw, dh, lambda c: (c.scale(1.55 * k, 1.55 * k), hud.date(c)))
+        self.part(to, "hints", (self.page, self.query, n > len(ROWS) and self.active, H), W * .5, H - 180 * k, W * .5, 180 * k,
+                  lambda c: (c.translate(-W * .5, -(H - 180 * k)), self.hints(c, W, H, k)))
 
     def glow(self):
         if "glow" not in self.cache:
@@ -323,22 +455,21 @@ class Menu:
             pic = cairo.ImageSurface(cairo.FORMAT_ARGB32, math.ceil(w), math.ceil(h)); fn(cairo.Context(pic)); old = self.cache[name] = (key, pic)
         to.put(old[1], x, y)
 
-    def tag(self, cr, k):
-        if self.page != "main":
-            cr.save(); cr.translate(40 * k, 6 * k); cr.rotate(math.radians(18)); cr.set_source_rgba(.03, .03, .05, .86)
-            cr.move_to(0, 0); PangoCairo.show_layout(cr, self.layout(cr, self.page, 130 * k)); cr.restore()
-
     def rows(self, to, W, H, k, now):
-        vis = list(range(self.top, min(len(self.items), self.top + len(ROWS)))); big = 1.3 * k; self.hits = []
-        y = H / 2 - sum(ROWS[i - self.top][0] * 1.02 * big for i in vis) / 2 + 20 * k
+        vis = list(range(self.top, min(len(self.items), self.top + len(ROWS)))); big = 1.3 * k; self.hits = []; mid, down, widest, ink, arrow, behind, inside, outside = PAGES[self.page]
+        y = H * down - sum(ROWS[i - self.top][0] * 1.02 * big for i in vis) / 2
         if not vis:
-            self.part(to, "none", H, W * .5, H / 2 - 60 * k, W * .5, 140 * k, lambda c: (c.set_source_rgb(.24, .89, 1), PangoCairo.show_layout(c, self.layout(c, "NOTHING HERE", 80 * k))))
+            self.part(to, "none", H, W * .12, H * down - 60 * k, W * .5, 140 * k, lambda c: (c.set_source_rgb(*ink), PangoCairo.show_layout(c, self.layout(c, "NOTHING HERE", 80 * k))))
         for i in vis:
             size, ox, sx, sy = ROWS[i - self.top]; on = i == self.active; name = self.items[i][0]
             if self.sure == i: name = "REALLY?"
-            size *= big; rh = size * 1.02; self.hits.append((i, y, y + rh))
-            lay = self.layout(self.pad, name, size); tw, th = lay.get_pixel_size(); room = W * .42
-            if tw > room: size *= room / tw; lay = self.layout(self.pad, name, size); tw, th = lay.get_pixel_size()
+            size *= big; rh = size * 1.02; self.hits.append((i, y, y + rh)); room = W * widest
+            if (name, size, room) not in self.sizes:
+                if len(self.sizes) > 200: self.sizes.clear()
+                lay = self.layout(self.pad, name, size); tw, th = lay.get_pixel_size(); own = size
+                if tw > room: own *= room / tw; lay = self.layout(self.pad, name, own); tw, th = lay.get_pixel_size()
+                self.sizes[name, size, room] = lay, tw, th, own
+            lay, tw, th, size = self.sizes[name, size, room]
             tx, ty = math.tan(math.radians(sx)), math.tan(math.radians(sy)) * min(1, 420 * k / max(tw, 1))
             ent = ease((now - max(self.listed, self.born + .3) - (i - self.top) * .05) / .38)
             w, h = tw + 170 * k, size * 1.06
@@ -348,15 +479,15 @@ class Menu:
                 if on:
                     p = (now - self.popped) / .28
                     cr.save(); cr.translate(tw / 2, 0); cr.scale(tw * .7 / 64, h / 64); cr.set_source_surface(self.glow(), -64, -64); cr.paint(); cr.restore()
-                    cr.set_source_rgba(.92, .31, .47, .88); tri(-34 * k, h * .1, lerp(p, [(0, 0), (.55, 1.22), (.75, .96), (1, 1)])); cr.fill()
-                    grow = ease((now - self.popped) / .22); cr.set_source_rgb(1, 1, 1); tri(-22 * k, 0, grow); cr.fill()
-                    cr.set_source_rgb(.42, 0, .06); cr.move_to(0, -th / 2); PangoCairo.show_layout(cr, lay)
-                    tri(-22 * k, 0, grow); cr.clip(); cr.set_source_rgb(1, .16, .16); cr.move_to(0, -th / 2); PangoCairo.show_layout(cr, lay)
+                    cr.set_source_rgba(*behind); tri(-34 * k, h * .1, lerp(p, [(0, 0), (.55, 1.22), (.75, .96), (1, 1)])); cr.fill()
+                    grow = ease((now - self.popped) / .22); cr.set_source_rgb(*arrow); tri(-22 * k, 0, grow); cr.fill()
+                    cr.set_source_rgb(*outside); cr.move_to(0, -th / 2); PangoCairo.show_layout(cr, lay)
+                    tri(-22 * k, 0, grow); cr.clip(); cr.set_source_rgb(*inside); cr.move_to(0, -th / 2); PangoCairo.show_layout(cr, lay)
                 else:
-                    cr.set_source_rgb(.235, .886, 1); cr.move_to(0, -th / 2); PangoCairo.show_layout(cr, lay)
+                    cr.set_source_rgb(*ink); cr.move_to(0, -th / 2); PangoCairo.show_layout(cr, lay)
                 cr.restore()
-            px, py = round(W * .64 + ox * k * 1.5 + 60 * k * (1 - ent)), round(y + rh / 2)
-            still = not on or now - self.popped >= .3; key = (name, on, i - self.top, H); got = self.sprites.get(key) if still else None
+            px, py = round(W * mid + ox * k * 1.5 + 60 * k * (1 - ent)), round(y + rh / 2)
+            still = not on or now - self.popped >= .3; key = (name, on, i - self.top, H, self.page); got = self.sprites.get(key) if still else None
             if not got:
                 xs, ys = ((-40 * k, max(w * 1.22 - 34 * k, tw * 1.2) + 4), (-h, h)) if on else ((-12 * k, tw + 12 * k), (-th / 2, th / 2))   # how far it reaches, before slanting
                 if on: xs = (min(xs[0], -tw * .2), xs[1])
@@ -391,7 +522,7 @@ def main():
         if pid.isdigit(): os.kill(int(pid), signal.SIGUSR1)
         return
     lock.truncate(0); lock.write(str(os.getpid())); lock.flush()
-    m = Menu(); GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, lambda: m.close() or True)
+    let_go(); m = Menu(); GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, lambda: m.close() or True)
     Gtk.main()
 
 

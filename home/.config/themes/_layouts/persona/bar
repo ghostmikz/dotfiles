@@ -8,9 +8,10 @@ from gi.repository import Gdk, GLib, Gtk, GtkLayerShell as L
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 hud = importlib.machinery.SourceFileLoader("hud", str(HERE / "hud.py")).load_module(); T, hx, moon = hud.text, hud.hx, hud.moon
-WHITE = hx("#ffffff")
+WHITE = hx("#ffffff"); PICTURES = HERE / "img/game"   # the game's own pictures
 HEIGHT = ZONE = 62   # windows keep clear of all of it, waves included
-TRAY = 512   # how far the tray sits from the right
+TRAY = 520   # how far the tray sits from the right
+LIVING, INK = "train", "#0a1450"   # the moving wallpaper, and the color behind tray menus
 
 
 def child(*cmd, **kw):   # helpers end when the bar does
@@ -23,6 +24,26 @@ def ask(*cmd): return subprocess.run(cmd, capture_output=True, text=True).stdout
 
 def poly(c, pts, col):
     c.new_path(); [c.line_to(*p) for p in pts]; c.close_path(); c.set_source_rgba(*col); c.fill()
+
+
+PICS = {}
+
+
+def pic(name, k):
+    """One of the game's pictures at the size it is shown, kept."""
+    if (name, k) not in PICS:
+        s = cairo.ImageSurface.create_from_png(str(PICTURES / f"{name}.png")); o = cairo.ImageSurface(cairo.FORMAT_ARGB32, math.ceil(s.get_width() * k), math.ceil(s.get_height() * k))
+        c = cairo.Context(o); c.scale(k, k); c.set_source_surface(s, 0, 0); c.get_source().set_filter(cairo.FILTER_BEST); c.paint(); PICS[name, k] = o, s.get_width() * k, s.get_height() * k
+    return PICS[name, k]
+
+
+def put(c, name, k, x, y, col=None, mid=False):
+    """Draws a picture, in one color if given. Returns its width."""
+    s, w, h = pic(name, round(k, 3))
+    if mid: x -= w / 2; y -= h / 2
+    if col: c.set_source_rgba(*hx(col)); c.mask_surface(s, x, y)
+    else: c.set_source_surface(s, x, y); c.paint()
+    return w
 
 
 class Data:
@@ -113,21 +134,22 @@ class Bar:
             x, w = W / 2 + (i - (len(row) - 1) / 2) * 58 + 14 * ((i > at) - (i < at)), have.get(n)
             self.hit(x - 29, 0, x + 29, 54, self.go(n), self.step, self.label(w) if w else f"Workspace {n}, empty")
             if w and w["visible"]: big = (x, n); continue
-            col = "#ff5a6e" if w and w["urgent"] else "#eef8ff" if w and w["apps"] else "#4560c0"
-            moon(c, x, 25, 13, min(.93, max(.07, i / 10)), hx(col), hx("#3a6ae6" if w and w["apps"] else "#16287c"))
+            put(c, "disc", .33, x, 25, "#ff5a6e" if w and w["urgent"] else "#eef8ff" if w and w["apps"] else "#4a6ad8", True); put(c, f"moon{(2, 5, 8, 11, 14, 16, 19, 22, 25, 27)[i % 10]}", .33, x, 25, "#0b1a66", True)
         if any(w["visible"] for w in ws) and "big" in locals():
-            x, n = big; r = 14 + 10 * self.grow; y = 25 + 3 * self.grow
-            c.new_path(); g = cairo.RadialGradient(x, y, r - 3, x, y, r + 10); g.add_color_stop_rgba(0, 1, .92, .3, .7); g.add_color_stop_rgba(1, 1, .92, .3, 0); c.set_source(g); c.arc(x, y, r + 10, 0, 7); c.fill()
-            moon(c, x, y, r, .5, hx("#fff04a"), hx("#fff04a")); w = T(c, str(n), "Anton Italic", 27, -999, 0, (0, 0, 0, 0)); T(c, str(n), "Anton Italic", 27, x - w / 2 - 1, y + 11, hx("#050f50"))
+            x, n = big; k = .33 + .25 * self.grow; y = 25 + 2 * self.grow; put(c, "glow", round(k * 1.25, 3), x, y, None, True); put(c, "disc", k, x, y, "#ffe92e", True)
+            if n < 13: put(c, f"number{n}", .24, x - 1, y, "#050f50", True)
+            else: w = T(c, str(n), "Anton Italic", 24, -999, 0, (0, 0, 0, 0)); T(c, str(n), "Anton Italic", 24, x - w / 2, y + 10, hx("#050f50"))
         w = T(c, f"{d.tm_mon}/{d.tm_mday}", "Anton", 36, 26, 38, WHITE); w2 = T(c, f"{time.strftime('%a', d)}, {hud.daypart(d.tm_hour)}", "Archivo Bold", 16, 40 + w, 34, hx("#28f0ff"))
         self.hit(0, 0, 50 + w + w2, 48, lambda b: run(str(HERE / "calendar")), None, self.when(d) + "\nClick for the calendar")
         w = T(c, f"{d.tm_hour:02}:{d.tm_min:02}", "Anton", 36, W - 26, 38, WHITE, True); self.hit(W - w - 44, 0, W, 48, self.clock, None, "Click for the menu")
-        D = self.app.data
-        for lab, v, x, col, click, scr, tip in (("BATTERY", D.bat, W - w - 330, "#ff5a6e" if D.bat <= 20 else "#3cf0ff", None, None, f"Battery {D.bat}%, {D.state}"),
-                                                ("VOLUME", D.vol, W - w - 185, "#5f7fd8" if D.muted else "#ffffff", self.vol, self.louder, self.sound())):
-            T(c, lab, "Archivo Bold", 12, x, 25, hx("#a9c8ff")); T(c, "OFF" if lab == "VOLUME" and D.muted else str(v), "Anton", 21, x + 112, 27, WHITE, True)
-            for full, k in ((1, "#000820"), (min(1, v / 100), col)): poly(c, ((x, 32), (x + 112 * full, 32), (x + 112 * full - 4, 38), (x - 4, 38)), hx(k))
-            self.hit(x - 8, 0, x + 122, 48, click, scr, tip)
+        D, L_ = self.app.data, W - w - 395; put(c, "makoto", 46 / 203, L_, 0); put(c, "slash", .6, L_ + 98, 5, "#7ff0ff")   # battery is HP and volume is SP, as in the party list
+        for lab, v, x, col, click, scr, tip in (("hp", D.bat, L_ + 124, "#ff5a6e" if D.bat <= 20 else "#3cf0ff", None, None, f"Battery {D.bat}%, {D.state}"),
+                                                ("sp", D.vol, L_ + 240, "#8f9fd8" if D.muted else "#ffe92e", self.vol, self.louder, self.sound())):
+            put(c, lab, .85, x, 20, col); s = str(v)
+            if lab == "sp" and D.muted: put(c, "none", .27, x + 34, 14, col)
+            else: [put(c, f"stat{ch}", .8, x + 96 - 24 * (len(s) - i) - 2, 3, col) for i, ch in enumerate(s)]
+            for full, ink in ((1, "#000820"), (min(1, v / 100), col)): poly(c, ((x + 2, 34), (x + 2 + 98 * full, 34), (x - 1 + 98 * full, 39), (x - 1, 39)), hx(ink))
+            self.hit(x - 6, 0, x + 106, 48, click, scr, tip)
 
     def when(self, d):
         left = round((14.765 - hud.moon_age()) % 29.530588)
@@ -145,7 +167,7 @@ class App:
         for ev in ("monitor-added", "monitor-removed"): dsp.connect(ev, lambda *_: GLib.timeout_add(600, lambda: os.execv(sys.executable, [sys.executable, *sys.argv])))
         self.watch(("swaymsg", "-r", "-m", "-t", "subscribe", '["workspace","window"]'), self.data.spaces)
         self.watch(("pactl", "subscribe"), self.data.sound, b"sink")
-        GLib.timeout_add_seconds(1, self.second); GLib.timeout_add(400, self.icons); child(str(HERE / "train")); self.minute = None; GLib.timeout_add(100, self.flow)
+        GLib.timeout_add_seconds(1, self.second); GLib.timeout_add(400, self.icons); child(str(HERE / LIVING)); self.minute = None; GLib.timeout_add(100, self.flow)
 
     def watch(self, cmd, fn, only=b""):
         pipe = child(*cmd, stdout=subprocess.PIPE).stdout; os.set_blocking(pipe.fileno(), False)
@@ -172,7 +194,7 @@ class App:
         W = self.bars[0].mon.get_geometry().width
         cfg = {"layer": "top", "position": "top", "height": 48, "exclusive": False, "margin-top": -ZONE, "margin-left": W - TRAY - 150, "margin-right": TRAY, "modules-right": ["tray"], "tray": {"icon-size": 18, "spacing": 12}}
         run_dir = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")); (run_dir / "persona-tray.json").write_text(json.dumps(cfg))
-        (run_dir / "persona-tray.css").write_text("* { border: none; min-height: 0; } window#waybar { background: transparent; } #tray { -gtk-icon-shadow: 0 0 3px #0a1450; } #tray menu { color: white; background: #0a1450; }")
+        (run_dir / "persona-tray.css").write_text("* { border: none; min-height: 0; } window#waybar { background: transparent; } #tray { -gtk-icon-shadow: none; } #tray menu { color: white; background: " + INK + "; }")
         self.tray = child("waybar", "-c", str(run_dir / "persona-tray.json"), "-s", str(run_dir / "persona-tray.css"), stdout=subprocess.DEVNULL)
         return False
 

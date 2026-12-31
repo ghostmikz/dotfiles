@@ -1,0 +1,24 @@
+#!/usr/bin/python3
+"""cmatrix in the theme's color. When the theme changes it starts again in the new one.
+
+The color comes from the theme command; -C still wins if you give one.
+"""
+import signal, subprocess, sys
+from pathlib import Path
+state, again, child = Path.home() / ".config/themes/_state/cmatrix", False, None
+
+
+def changed(*_):
+    global again
+    again = True
+    if child: child.send_signal(signal.SIGINT)   # it tidies the terminal up on this one
+
+
+signal.signal(signal.SIGUSR1, changed)
+while True:
+    again = False
+    color = state.read_text().strip() if state.exists() else "green"
+    child = subprocess.Popen(["/usr/bin/cmatrix", "-C", color, *sys.argv[1:]], preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+    signal.signal(signal.SIGINT, signal.SIG_IGN)   # Ctrl+C is for cmatrix
+    code = child.wait()
+    if not again: sys.exit(max(0, code))

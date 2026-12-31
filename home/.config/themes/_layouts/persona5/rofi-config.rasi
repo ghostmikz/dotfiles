@@ -1,0 +1,72 @@
+/* Black list with a red selection. One quoted text per line, or rofi gets confused. */
+configuration {
+    modi: "drun,run";
+    show-icons: true;
+    display-drun: "MENU";
+    display-run: "RUN";
+    drun-display-format: "{name}";
+}
+@import "~/.config/rofi/colors.rasi"
+* {
+    font: "Archivo SemiBold 14";
+    background-color: transparent;
+    text-color: #ffffff;
+    border: 0;
+}
+window {
+    location: center;
+    anchor: center;
+    width: 640px;
+    background-color: #0d0d0d;
+    border: 0 0 0 6px;
+    border-color: #e60012;
+}
+mainbox {
+    spacing: 0;
+    children: [ inputbar, listview ];
+}
+inputbar {
+    padding: 18px 24px;
+    spacing: 18px;
+    background-color: #e60012;
+    children: [ prompt, entry ];
+}
+prompt {
+    font: "Anton Italic 24";
+}
+entry {
+    vertical-align: 0.5;
+    placeholder: "Type to search";
+    placeholder-color: #ffc2c2;
+    cursor-color: #ffffff;
+}
+listview {
+    columns: 1;
+    lines: 7;
+    fixed-height: false;
+    scrollbar: false;
+    cycle: true;
+}
+element {
+    padding: 9px 24px;
+    spacing: 16px;
+    children: [ element-icon, element-text ];
+}
+element normal.normal, element alternate.normal, element normal.active, element alternate.active, element normal.urgent, element alternate.urgent {
+    background-color: transparent;
+    text-color: #ffffff;
+}
+element selected.normal, element selected.active, element selected.urgent {
+    background-color: #ffffff;
+    text-color: #e60012;
+}
+element-text {
+    text-color: inherit;
+    vertical-align: 0.5;
+}
+element-icon {
+    size: 40px;
+}
+error-message {
+    padding: 24px;
+}
